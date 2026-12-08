@@ -106,7 +106,7 @@ for s in MtkNativeTrace WTLWirelessNative WTLWirelessNativeIf WTLWirelessNativeR
 done
 link native WTLWirelessNative $OBJS
 # a Sequoia native part carries only the Sequoia builds in its allow-list (src/native/Info.plist lists the Tahoe ones)
-[ "$GEN" = sequoia ] && python3 -I tools/abi-plist.py out/parts/WTLWirelessNative.kext/Contents/Info.plist "abi/$ABI/abi.json"
+[ "$GEN" = sequoia ] && python3 -I tools/abi-plist.py out/parts/WTLWirelessNative.kext/Contents/Info.plist --same-as "abi/$ABI"
 # every undefined symbol must be exported by this Mac's kernel collection or by the core
 if [ -n "${NO_LINKCHECK:-}" ]; then
   echo "link check: skipped (NO_LINKCHECK)"
