@@ -81,7 +81,7 @@ Both projects are good work and they cover cards this one does not. The table is
 |---|---|---|---|
 | Cards | MT7925, RZ717 | MT7921, MT7921K/RZ608, MT7922, RZ616 | MT7922/RZ616 (pengubow), MT7921/RZ608 (mnnobre), MT7921, RZ608 and MT7922/RZ616 ([Arxusion](https://github.com/Arxusion/AirportMtkWlan)) |
 | How you join a network | macOS's own Wi-Fi menu and System Settings; networks saved by macOS, auto-join at boot, private address per network | the card is an Ethernet port; `mtkwifi join` on the command line, HeliPort "not tested yet", or the SimpleMTK menu-bar client some forks ship | macOS's own Wi-Fi menu (experimental) |
-| macOS | Sequoia 15 and Tahoe 26 for the driver; the Wi-Fi menu on Tahoe 26.7.1 (25G241), 26.7.2 (25G332), 26.7.3 (25G342) and the 26.7.3 developer beta 25G416, and on Sequoia 15.8.1 (24H32) as its own build | "tested in the macOS 15 installer" | macOS 15.2 to 15.x; the Arxusion line (v1.5.1) says Tahoe 26 |
+| macOS | Sequoia 15 and Tahoe 26 for the driver; the Wi-Fi menu on Tahoe 26.7.1 (25G241), 26.7.2 (25G332), 26.7.3 (25G342) and the 26.7.3 developer beta 25G416, and on Sequoia 15.8.1 (24H32) and 15.8.3 (24H241) as its own build (15.8 and 15.8.2 run the same kernels and match too, not tested) | "tested in the macOS 15 installer" | macOS 15.2 to 15.x; the Arxusion line (v1.5.1) says Tahoe 26 |
 | Measured | 190.8 / 174.8 Mb/s, 16 ms idle ping (0.9.0, Ethernet front end); the Wi-Fi menu part holds the link, auto-joins at boot | not stated on the page | 83 / 44 Mb/s on a G713PV |
 | 802.11 | HT/VHT at 80 MHz; no ax yet | n/ac/ax, 40/80 MHz | as SimpleMtkWlan |
 | WPA2-PSK | code passes the host tests; joined on air on the Legion (WPA2 Personal, from the Wi-Fi menu, at boot) and by a tester on an RZ717 board | yes | yes |
@@ -171,7 +171,7 @@ The MT7925 has two things `bluetoothd` on macOS Tahoe does not expect (an LE con
 ## What it can't do
 
 - The Wi-Fi menu part runs on the macOS builds it was built against (26.7.1 to 26.7.3 and the 26.7.3 developer beta 25G416). On any other build macOS sees an Ethernet card and you pick networks with the `mtkwifi` command line tool: no Wi-Fi icon and no Wi-Fi pane in System Settings until a release for that build is out.
-- On a macOS build the Wi-Fi menu part does not cover (26.0 to 26.6, Sequoia builds other than 24H32), xiaoyizpast's [WiFi Menu](https://github.com/xiaoyizpast/Hackintosh-OMEN-8f06/tree/main/wifi-menu) puts `mtkwifi` behind a menu bar icon: scan, join, disconnect ([#7](https://github.com/watchthelight-labs/WTLWireless/issues/7)). It is a third-party app (MIT), tested by its author on macOS 26.0; I have not reviewed it.
+- On a macOS build the Wi-Fi menu part does not cover (26.0 to 26.6, Sequoia before 15.8), xiaoyizpast's [WiFi Menu](https://github.com/xiaoyizpast/Hackintosh-OMEN-8f06/tree/main/wifi-menu) puts `mtkwifi` behind a menu bar icon: scan, join, disconnect ([#7](https://github.com/watchthelight-labs/WTLWireless/issues/7)). It is a third-party app (MIT), tested by its author on macOS 26.0; I have not reviewed it.
 - With the Wi-Fi menu: no AirDrop, Sidecar or Continuity Camera (there is no AWDL interface, [#8](https://github.com/watchthelight-labs/WTLWireless/issues/8)). The captive-portal flow is macOS's own: on a portal network the Captive Network Assistant opens and the interface is ranked "Never" until you log in, as on a real Mac.
 - It can't join WPA3-SAE only, WPA2 with PSK-SHA256 only, networks that require management frame protection, WPA (TKIP pairwise) or enterprise (802.1X) networks. `mtkwifi list` marks these.
 - No roaming between access points of one network. No HE (802.11ax) or EHT; the association is VHT at 80 MHz.
@@ -402,9 +402,12 @@ headers for another build. The build then checks that every undefined symbol is 
 collection (`tools/kcabi/linkcheck.py`). `ABI=25G416 ./build.sh` picks a header set by hand; `NO_KMUTIL=1` and
 `NO_LINKCHECK=1` skip the two steps that read the installed kernel collections.
 
-macOS 15 Sequoia has the older IO80211 generation (190 request slots, other payload layouts): `ABI=24H32 ./build.sh` builds
-the Wi-Fi menu part against `abi/24H32/` with `MTK_ABI_SEQUOIA` (`src/native/MtkAbiCompat.h`). That part's allow-list holds
-only 24H32 (xnu-11417.140.69.712.69~1 plus the class sizes); the headers were checked against the 15.8.1 dump. For a Mac
+macOS 15 Sequoia has the older IO80211 generation (190 request slots, other payload layouts): `ABI=24H32 ./build.sh` (or
+`ABI=24H241`) builds the Wi-Fi menu part against `abi/<build>/` with `MTK_ABI_SEQUOIA` (`src/native/MtkAbiCompat.h`). That
+part's allow-list holds 24H32 (xnu-11417.140.69.712.69~1) and 24H241 (xnu-11417.140.69.713.47~2), each with its class
+sizes: the two builds have the same headers, and `tools/abi-plist.py --same-as` lists every Sequoia build that does. 15.8
+(24H23) runs 15.8.1's kernel and 15.8.2 (24H230, 24H232) runs 15.8.3's, so they match the same entries; not tested on
+either. For a Mac
 that boots both, build the bundle twice and give each its own OpenCore entries (`MaxKernel 24.99.99` for the Sequoia one,
 `MinKernel 25.0.0` for the Tahoe one). Boot-args of the Wi-Fi menu part that matter on Sequoia:
 
