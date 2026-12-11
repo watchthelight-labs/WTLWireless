@@ -297,25 +297,28 @@ void WTLWireless::addbaDecline(const uint8_t *f, uint32_t flen) {
     addbaDeclined++;
 }
 
-// PKT_TYPE_TXS (mt7925_queue_rx_skb, mt7925_mac_add_txs_skb): records of 8 dwords from dword 2.
-// TXS0 rate (mode 9:6, nss 13:10, mcs 5:0), BW 31:29, ACK errors 18:16; TXS1 power 7:0; TXS2 WCID 27:16;
-// TXS5 (format 0) tx count 29:25
+// PKT_TYPE_TXS (mt7925_rx_check, mt7925_mac_add_txs_skb): 4-dword header, then 12-dword records (Connac3).
+// TXS0 rate (mode 9:6, nss 13:10, mcs 5:0), BW 31:29, format 24:23, ACK errors 18:16; TXS1 seqno 31:20,
+// power 7:0; TXS2 WCID 27:16, TX_DELAY 15:0; TXS3 PID 31:24, STBC bit 7; TXS5 tx count (29:25 fmt 0, 31:24 fmt 1).
 void WTLWireless::txStatus(const uint8_t *p, uint32_t len) {
-    for (uint32_t o = 8; o + 32 <= len; o += 32) {
+    for (uint32_t o = 16; o + 48 <= len; o += 48) {
         uint32_t w[8];
         for (int i = 0; i < 8; i++) w[i] = le32(p + o + 4 * i);
-        if (((w[0] >> 23) & 3) > 1) continue;                     // TXS_FORMAT
+        uint32_t fmt = (w[0] >> 23) & 3;
+        if (fmt > 1) continue;                                     // TXS_FORMAT: 0 MPDU, 1 PPDU
         if (((w[2] >> 16) & 0xfff) != AP_WCID) continue;
         txsRecords++;
         memcpy(txsLast, w, sizeof(txsLast));
         uint32_t rate = w[0] & 0x3fff;
         txsMode[(rate >> 6) & 0xf]++;
         txsMcs[rate & 0xf]++;
-        txsNss[((rate >> 10) & 0xf) & 3]++;
+        uint32_t nss = ((rate >> 10) & 0xf) + 1;
+        if ((w[3] & (1u << 7)) && nss > 1) nss >>= 1;              // TXS3 RATE_STBC halves space-time streams
+        txsNss[(nss - 1) & 3]++;
         txsBw[((w[0] >> 29) & 7) & 3]++;
         if (w[0] & (7u << 16)) txsAckErr++;
         txsPwrSum += (int8_t)(w[1] & 0xff);
-        txsCountSum += (w[5] >> 25) & 0x1f;
+        txsCountSum += fmt == 0 ? ((w[5] >> 25) & 0x1f) : ((w[5] >> 24) & 0xff);
         txsDelaySum += w[2] & 0xffff;                              // TXS2 TX_DELAY
         uint32_t seq = w[1] >> 20;                                 // TXS1 SEQNO: does the hardware number frames?
         if (txsRecords > 1) txsSeqSpan = (seq - txsLastSeq) & 0xfff;
@@ -1106,6 +1109,7 @@ void WTLWireless::rateInfo(mtk_rate_info *out) const {
             out->phy = MTK_PHY_VHT;
             out->mcs = (uint8_t)(idx & 0xf);
             out->nss = (uint8_t)(((r >> 10) & 0xf) + 1);
+            if ((txsLast[3] & (1u << 7)) && out->nss > 1) out->nss >>= 1;
         } else {                                  // HT / HT greenfield: the index carries the stream count
             out->phy = MTK_PHY_HT;
             out->mcs = (uint8_t)(idx & 7);
