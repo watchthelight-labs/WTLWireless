@@ -172,6 +172,7 @@ public:
 #define kIOPCIConfigSubSystemVendorID 0x2c
 #define kIOPCIConfigSubSystemID 0x2e
 #define kIOPCIConfigBaseAddress0 0x10
+#define kIOPCIPowerManagementCapability 0x01
 #define kIOPCIPCIExpressCapability 0x10
 #define kIOInterruptTypeLevel 1
 #define kIOInterruptTypePCIMessaged 0x10000
@@ -204,7 +205,11 @@ public:
     IOReturn unregisterInterrupt(int i) { hw_trace("PCI irq unregister %d", i); return kIOReturnSuccess; }
     IOReturn enableInterrupt(int i) { hw_trace("PCI irq enable %d", i); return kIOReturnSuccess; }
     IOReturn disableInterrupt(int i) { hw_trace("PCI irq disable %d", i); return kIOReturnSuccess; }
-    bool findPCICapability(uint32_t, uint8_t *off) { if (off) *off = g_hw_lnkctl >= 0 ? 0x80 : 0; return g_hw_lnkctl >= 0; }
+    bool findPCICapability(uint32_t cap, uint8_t *off) {
+        if (cap == kIOPCIPowerManagementCapability) { if (off) *off = 0x40; return true; }
+        if (off) *off = g_hw_lnkctl >= 0 ? 0x80 : 0;
+        return g_hw_lnkctl >= 0;
+    }
     void saveDeviceState() { hw_unexpected("saveDeviceState"); }
     void restoreDeviceState() { hw_unexpected("restoreDeviceState"); }
 };

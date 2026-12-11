@@ -75,6 +75,7 @@ __attribute__((no_instrument_function)) void __cyg_profile_func_exit(void *, voi
 
 // --ops6: the v6 calls against the older ones, while joined. Extra lines, so never part of the compared trace.
 static bool g_ops6 = false;
+static bool g_pm = false;
 #ifdef MTK_CORE_API_V6
 static void checkOps6(Core *d) {
     const mtk_core_ops_v6 *o = &Core::kOpsV6;
@@ -122,12 +123,48 @@ static void checkOps6(Core *d) {
 static void checkOps6(Core *) { hw_trace("UNEXPECTED ops6 asked of a core without it"); }
 #endif
 
+#ifdef MTK_HAS_S3_PM
+static void checkPm(Core *d, const mtk_join_params &jp) {
+    // Boot-time state 1 before any sleep must be a no-op
+    d->setPowerState(1, d);
+    if (d->sleeping || d->joinState != 5 || d->sleepCount != 0 || d->wakeCount != 0)
+        hw_trace("UNEXPECTED pm boot-wake altered state");
+    // Sleep while associated: cleanly tears down link, disables timers/IRQ/DMA, and blocks core ops
+    d->setPowerState(0, d);
+    if (!d->sleeping || d->joinState != 0 || d->linkUp || d->sleepCount != 1)
+        hw_trace("UNEXPECTED pm suspend state");
+    // Idempotent second sleep
+    d->setPowerState(0, d);
+    if (d->sleepCount != 1) hw_trace("UNEXPECTED pm double-suspend");
+    // While sleeping, tick/scan/join/set_mac must not touch the card
+    uint32_t ticksBefore = d->ticks;
+    d->tick();
+    uint8_t altMac[6] = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x55 };
+    if (d->ticks != ticksBefore || d->coreScan() != -2 || d->coreJoin(&jp) != -2 || d->coreSetMac(altMac) != -2)
+        hw_trace("UNEXPECTED pm op allowed while sleeping");
+    // Wake from sleep: restores PCI access, reloads firmware, and automatically re-scans & rejoins
+    d->setPowerState(1, d);
+    if (d->sleeping || d->fwDead || d->wakeCount != 1 || !d->scanWanted || !d->rejoinPending)
+        hw_trace("UNEXPECTED pm resume state");
+    // Idempotent second wake
+    d->setPowerState(1, d);
+    if (d->wakeCount != 1) hw_trace("UNEXPECTED pm double-resume");
+    tickUntil(d, 3000, [&] { return d->joinState == 5 || (d->joinState == 0 && d->joinFailures); });
+    if (d->joinState != 5 || !d->linkUp || !d->portOpen || d->joins < 2)
+        hw_trace("UNEXPECTED pm post-wake rejoin failed (state %u joins %u)", d->joinState, d->joins);
+    hw_trace("PM ok sleeps %u wakes %u joins %u state %u", d->sleepCount, d->wakeCount, d->joins, d->joinState);
+}
+#else
+static void checkPm(Core *, const mtk_join_params &) { hw_trace("UNEXPECTED pm asked of a core without it"); }
+#endif
+
 int main(int argc, char **argv) {
     const char *covPath = nullptr;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--cov") && i + 1 < argc) covPath = argv[++i];
         else if (!strcmp(argv[i], "--props")) hw_set_props(true);
         else if (!strcmp(argv[i], "--ops6")) g_ops6 = true;
+        else if (!strcmp(argv[i], "--pm")) g_pm = true;
         else if (!strcmp(argv[i], "--oldset")) g_hw_old_set = true;
         else if (!strcmp(argv[i], "--chip") && i + 1 < argc) g_hw_chip = (uint16_t)strtoul(argv[++i], nullptr, 16);
         else if (!strcmp(argv[i], "--chipid") && i + 1 < argc) g_hw_chipid_raw = (int)strtoul(argv[++i], nullptr, 16);
@@ -167,6 +204,7 @@ int main(int argc, char **argv) {
         tickUntil(d, 3000, [&] { return d->joinState == 5 || (d->joinState == 0 && d->joinFailures); });
         tickUntil(d, 50, [] { return false; });
         if (g_ops6) checkOps6(d);
+        if (g_pm) checkPm(d, jp);
 
         // 4. leave: deauth, STA_REC remove, BSS_INFO off
         hw_trace("PHASE disconnect");

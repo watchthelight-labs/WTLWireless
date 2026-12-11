@@ -276,8 +276,24 @@ bool WTLWireless::start(IOService *provider) {
     return true;
 }
 
-// Sleep is off on this machine; system sleep and wake only need an acknowledgement
+// System sleep (state 0) quiesces timers, DMA and the Wi-Fi subsystem; wake (state != 0) restores PCI access,
+// reloads firmware and resumes scanning/rejoin. Boot-time state 1 before any sleep is a no-op.
 IOReturn WTLWireless::setPowerState(unsigned long state, IOService *device) {
+    (void)device;
+    if (!__atomic_load_n(&readyForPm, __ATOMIC_ACQUIRE) || quiesced)
+        return kIOPMAckImplied;
+    auto fn = [](OSObject *o, void *arg, void *, void *, void *) -> IOReturn {
+        WTLWireless *self = static_cast<WTLWireless *>(o);
+        if (arg == nullptr) self->suspendChip();
+        else self->resumeChip();
+        return kIOReturnSuccess;
+    };
+    if (workLoop)
+        workLoop->runAction(fn, this, (void *)(uintptr_t)(state ? 1 : 0));
+    else if (state == 0)
+        suspendChip();
+    else
+        resumeChip();
     return kIOPMAckImplied;
 }
 
@@ -297,6 +313,7 @@ void WTLWireless::systemWillShutdown(IOOptionBits specifier) {
 }
 
 void WTLWireless::stop(IOService *provider) {
+    __atomic_store_n(&readyForPm, false, __ATOMIC_RELEASE);
     if (pmJoined) {
         PMstop();
         pmJoined = false;
@@ -315,8 +332,10 @@ void WTLWireless::stop(IOService *provider) {
         pci->unregisterInterrupt(irqIndex);
         irqIndex = -1;
     }
-    if (mmio && chipConfirmed)
+    if (mmio && chipConfirmed && !quiesced && !sleeping) {
         rawWrite(0xd4208, rawRead(0xd4208) & ~0x5u); // WFDMA0 GLO_CFG: stop TX/RX DMA before freeing rings
+        pollMsec(0xd4208, 0xau, 0, 100, 1);          // wait for TX/RX DMA_BUSY to clear
+    }
     for (uint8_t t = 0; t < 8; t++) rxBaStop(t);
     freePkts(amsduHead);
     amsduHead = amsduTail = nullptr;

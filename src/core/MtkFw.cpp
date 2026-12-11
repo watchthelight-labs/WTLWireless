@@ -8,6 +8,7 @@
 // Responses are taken by polling the RX MCU ring (no tasklet); the MSI handler only counts and acks.
 
 #include "WTLWireless.hpp"
+#include <kern/clock.h>
 
 namespace {
 // --- registers (BAR offsets below 0x200000 are used as is, chip addresses go through the remap)
@@ -542,9 +543,14 @@ bool WTLWireless::pciFlr() {
 // leaves the firmware running and the DMA rings pointing at freed host memory; the next boot's patch download fails
 // (N-177, "W3 fail: patch download") and the card can drop off the bus until a cold power-off (I-081)
 void WTLWireless::quiesce(const char *why) {
+    __atomic_store_n(&readyForPm, false, __ATOMIC_RELEASE);
     if (quiesced || !pci || !mmio || !chipConfirmed) return;
     quiesced = true;
     if (timer) timer->cancelTimeout();
+    if (sleeping) {
+        IOLog("WTLWireless: quiesced for %s (already suspended)\n", why);
+        return;
+    }
     if (irqIndex >= 0) pci->disableInterrupt(irqIndex);
     rawWrite(WFDMA0_HOST_INT_ENA, 0);
     rawWrite(PCIE_MAC_INT_ENABLE, 0);
@@ -554,4 +560,73 @@ void WTLWireless::quiesce(const char *why) {
     bool rst = wfsysReset();
     pci->setBusMasterEnable(false);                               // no DMA into host memory past this point
     IOLog("WTLWireless: quiesced for %s (drv_own %d, dma idle %d, wfsys reset %d)\n", why, drv, idle, rst);
+}
+
+// Reversible suspend for S3 sleep (runs on the core work loop gate). Tears down the association cleanly so the
+// front end notifies macOS, stops timers/IRQs/DMA, resets WFSYS, hands ownership to firmware, and disables bus
+// mastering while keeping DMA ring allocations and the MSI registration intact for resumeChip().
+void WTLWireless::suspendChip() {
+    if (sleeping || quiesced || !pci || !mmio || !chipConfirmed) return;
+    sleeping = true;
+    if (timer) timer->cancelTimeout();
+    bool scanWasRunning = scanRunning;
+    joinTeardown((!fwDead && linkUp) ? 3 : 0);                    // reason 3: leaving BSS
+    scanRunning = false;
+    scanWanted = false;
+    if (scanWasRunning && feScanDone && fe.ctx) feScanDone(fe.ctx, -1, 0);
+    for (uint16_t i = 0; i < txData.n; i++) txBusy[i] = false;
+    txInFlight = 0;
+    txStalled = false;
+    rxQueued = false;
+    if (irqIndex >= 0) pci->disableInterrupt(irqIndex);
+    rawWrite(WFDMA0_HOST_INT_ENA, 0);
+    rawWrite(PCIE_MAC_INT_ENABLE, 0);
+    int drv = drvOwn();
+    rawWrite(WFDMA0_GLO_CFG, rawRead(WFDMA0_GLO_CFG) & ~(GLO_TX_DMA_EN | GLO_RX_DMA_EN));
+    bool idle = pollMsec(WFDMA0_GLO_CFG, GLO_TX_DMA_BUSY | GLO_RX_DMA_BUSY, 0, 100, 1);
+    bool rst = wfsysReset();
+    fwOwn();
+    pci->setBusMasterEnable(false);
+    uint8_t pmCap = 0;
+    if (pci->findPCICapability(kIOPCIPowerManagementCapability, &pmCap) && pmCap >= 0x40) {
+        uint16_t pmcsr = pci->configRead16(pmCap + 4);
+        if (pmcsr != 0xffffu && (pmcsr & 0x8100u))
+            pci->configWrite16(pmCap + 4, (uint16_t)((pmcsr & ~0x0100u) | 0x8000u));
+    }
+    sleepCount++;
+    setNum("MtkSleepCount", sleepCount);
+    IOLog("WTLWireless: suspended for sleep (drv_own %d, dma idle %d, wfsys reset %d)\n", drv, idle, rst);
+    step("PM: suspended");
+}
+
+// Resume from S3 sleep (runs on the core work loop gate). Restores PCI Memory/BusMaster access after D3cold,
+// waits for the device to respond on PCI config space, clears stale remap backups, re-enables MSI, reloads
+// firmware and rings via reload("wake"), and restarts the periodic work-loop timer.
+void WTLWireless::resumeChip() {
+    if (!sleeping || quiesced || !pci || !mmio || !chipConfirmed) return;
+    uint64_t t0 = 0, t1 = 0, ns = 0;
+    clock_get_uptime(&t0);
+    for (int i = 0; i < 100; i++) {
+        if (pci->configRead16(kIOPCIConfigVendorID) == 0x14c3) break;
+        IOSleep(1);
+    }
+    pci->setMemoryEnable(true);
+    pci->setBusMasterEnable(true);
+    if (chip->quirks & MTK_Q_ASPM_OFF) aspmOff();
+    backupL1 = 0;
+    backupL2 = 0;
+    rawWrite(WFDMA0_HOST_INT_ENA, 0);
+    if (irqIndex >= 0) pci->enableInterrupt(irqIndex);
+    int rc = reload("wake");
+    sleeping = false;
+    if (timer && !quiesced) timer->setTimeoutUS(TICK_US);
+    clock_get_uptime(&t1);
+    absolutetime_to_nanoseconds(t1 - t0, &ns);
+    wakeLastMs = (uint32_t)(ns / 1000000ULL);
+    wakeCount++;
+    setNum("MtkWakeCount", wakeCount);
+    setNum("MtkWakeResult", (uint32_t)rc);
+    setNum("MtkWakeLastMs", wakeLastMs);
+    IOLog("WTLWireless: resumed from sleep (rc %d, %u ms)\n", rc, wakeLastMs);
+    step(rc == 0 ? "PM: resumed, firmware reloaded" : "PM: resume reload failed, supervisor will retry");
 }
