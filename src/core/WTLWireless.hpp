@@ -17,6 +17,7 @@
 
 #ifndef MTKWLAN_HPP
 #define MTKWLAN_HPP
+#define MTK_HAS_S3_PM 1
 
 #include <IOKit/IOService.h>
 #include <IOKit/IOWorkLoop.h>
@@ -115,6 +116,8 @@ private:
     bool wfsysReset();
     void aspmOff();
     void quiesce(const char *why);
+    void suspendChip();
+    void resumeChip();
     int reload(const char *why);
     int ringAlloc(MtkRing &r, bool rx, uint16_t idx, uint16_t n, uint32_t bufSize);
     void ringReset(MtkRing &r);
@@ -295,6 +298,7 @@ private:
     void reportLink();
     void keepalive(bool status = false);
     void stallService();
+    static constexpr uint32_t TICK_US = 1000;
     static void timerFired(OSObject *owner, IOTimerEventSource *sender);
     void tick();
     void publishW6();
@@ -418,6 +422,8 @@ private:
     IOWorkLoop *workLoop = nullptr;
     IOTimerEventSource *timer = nullptr;
     bool pmJoined = false, quiesced = false;   // power plane membership (systemWillShutdown), quiesce done once
+    bool readyForPm = false, sleeping = false;
+    uint32_t sleepCount = 0, wakeCount = 0, wakeLastMs = 0;
     // attach recovery and the link supervisor (MtkSuper.c)
     uint32_t attachRecover = 0, attachFlr = 0, flrUnsupported = 0;
     mtk_super super = {};

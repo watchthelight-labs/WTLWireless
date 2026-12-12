@@ -35,7 +35,6 @@ constexpr uint16_t AP_WCID = 1;                  // same as MtkJoin.cpp
 constexpr uint8_t LMAC_AC_BE = 1;
 constexpr uint8_t RATE_IDX_OFDM6 = 18, RATE_IDX_OFDM12 = 20, RATE_IDX_OFDM24 = 22;
 constexpr uint32_t DMA_CTL_LAST_SEC0 = 1u << 30;
-constexpr uint32_t TICK_US = 1000;
 constexpr uint32_t TX_LOST_TICKS = 500;
 constexpr uint64_t LINK_SPEED = 54000000ULL;    // what en1 reports while associated (0.5.0 on)
 constexpr uint32_t REJOIN_DELAY_TICKS = 500;
@@ -580,6 +579,7 @@ void WTLWireless::timerFired(OSObject *owner, IOTimerEventSource *) {
 }
 
 void WTLWireless::tick() {
+    if (quiesced || sleeping) return;
     timer->setTimeoutUS(TICK_US);               // first, so nothing below can stop the clock
     ticks++;
     pollRx();
@@ -760,12 +760,14 @@ int WTLWireless::netStage() {
         feFallbackCall = thread_call_allocate(&WTLWireless::feFallbackThread, this);
         setProperty("MtkFrontEndWanted", "native");
         timer->setTimeoutUS(TICK_US);
+        __atomic_store_n(&readyForPm, true, __ATOMIC_RELEASE);
         step("W6 waiting for the native front end (WTLWirelessNative)");
         return 0;
     }
     int fr = startFrontEnd();
     setNum("MtkW0FrontEnd", (uint32_t)fr);
     timer->setTimeoutUS(TICK_US);
+    __atomic_store_n(&readyForPm, true, __ATOMIC_RELEASE);
     if (fr) { step("W6 fail: Ethernet front end (WTLWirelessEth) did not start; machines running without it"); return -4; }
     step("W6 interface attached (link down until a network is joined)");
     return 0;
@@ -1031,6 +1033,7 @@ int WTLWireless::opSetMac(void *core, const uint8_t m[6]) { return static_cast<W
 int WTLWireless::coreSetMac(const uint8_t m[6]) {
     if (!m || (m[0] & 1) || !(m[0] | m[1] | m[2] | m[3] | m[4] | m[5])) return -1;
     if (!memcmp(mac, m, 6)) return 0;
+    if (sleeping || quiesced || fwDead) return -2;
     if (joinState) joinTeardown(3);                 // reason 3, leaving; the manager rejoins the wanted network with the new address
     uint8_t old[6];
     memcpy(old, mac, 6);
@@ -1220,7 +1223,7 @@ int WTLWireless::txEthernetBytes(const uint8_t *frame, uint32_t len) {
 
 // eh = the 14-byte Ethernet header; the payload comes from the mbuf (m) or follows the header in bytes
 int WTLWireless::txFrame(const uint8_t *eh, uint32_t len, mbuf_t m, const uint8_t *bytes) {
-    if (!linkUp || !portOpen) {
+    if (!linkUp || !portOpen || sleeping) {
         if (linkUp && !portOpen) txPortDrop++;
         txDrop++;
         return MTK_TX_DROPPED;

@@ -44,6 +44,13 @@ if grep -q '^UNEXPECTED' "$OUT/trace.ops6.txt" || [ "$(grep -c '^OPS6 ' "$OUT/tr
 fi
 grep '^OPS6 ' "$OUT/trace.ops6.txt" | sed 's/^/hwtrace: /'
 
+# S3 sleep/wake cycle (setPowerState 0 -> 1) must quiesce cleanly, block ops while sleeping, reload and rejoin
+"$B/hwtrace" "$OUT/trace.pm.txt" --pm
+if grep -q '^UNEXPECTED\|^CRASH' "$OUT/trace.pm.txt" || ! grep -q '^PM ok ' "$OUT/trace.pm.txt"; then
+  echo "hwtrace: pm check failed" >&2; grep '^UNEXPECTED\|^CRASH\|^PM ' "$OUT/trace.pm.txt" >&2; exit 1
+fi
+grep '^PM ' "$OUT/trace.pm.txt" | sed 's/^/hwtrace: /'
+
 # a card without a chip table row (an ID no row lists) must not be touched at all.
 # 0x7000 is in no MediaTek mt76 PCI ID table (checked against Linux v6.18 and master), so a future row for a real
 # card (7961, 7922, 0608, 0616, 7920) cannot turn this check into a different one.

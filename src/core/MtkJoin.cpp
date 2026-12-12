@@ -834,7 +834,7 @@ void WTLWireless::cmService() {
 
 // These only set flags and copy data; the tick does the firmware work, so the caller never sleeps in uniCmd.
 int WTLWireless::coreScan() {
-    if (fwDead || !timer) return -2;
+    if (fwDead || sleeping || !timer) return -2;
     scanWanted = true;
     userScanPending = true;
     return 0;
@@ -843,7 +843,7 @@ int WTLWireless::coreScan() {
 int WTLWireless::coreJoin(const mtk_join_params *p) {
     if (!p || p->version != MTK_USER_API_VERSION || p->ssid_len < 1 || p->ssid_len > 32) return -1;
     if (p->key_type != MTK_KEY_NONE && p->key_type != MTK_KEY_PMK) return -1;
-    if (fwDead || !timer) return -2;
+    if (fwDead || sleeping || !timer) return -2;
     bool hasPmk = p->key_type == MTK_KEY_PMK;
     bool bssidGiven = false;
     for (int i = 0; i < 6; i++) if (p->bssid[i]) bssidGiven = true;
