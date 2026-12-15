@@ -767,7 +767,7 @@ void WTLWireless::cmService() {
     cmKick = false;
     cmNextAt = ticks + CM_PERIOD_TICKS;
     cmRuns++;
-    if (scanRunning) return;
+    if (scanInFlight()) return;
     if (joinState == 5) {
         // on the open fallback while a network is wanted: look for it after every scan, rescan every 30 s
         if (wantActive && onFallback) {
@@ -834,7 +834,7 @@ void WTLWireless::cmService() {
 
 // These only set flags and copy data; the tick does the firmware work, so the caller never sleeps in uniCmd.
 int WTLWireless::coreScan() {
-    if (fwDead || !timer) return -2;
+    if (fwDead || quiesced || !timer) return -2;
     scanWanted = true;
     userScanPending = true;
     return 0;
@@ -888,13 +888,13 @@ void WTLWireless::coreStatus(mtk_status *out) {
     if (joinState == 5) out->state = MTK_ST_CONNECTED;
     else if (joinState == 4) out->state = MTK_ST_HANDSHAKE;
     else if (joinState) out->state = MTK_ST_JOINING;
-    else if (scanRunning) out->state = MTK_ST_SCANNING;
+    else if (scanInFlight()) out->state = MTK_ST_SCANNING;
     else if (wantActive || autoOpen) out->state = MTK_ST_WAITING;
     else out->state = MTK_ST_IDLE;
     out->link_up = linkUp;
     out->port_open = portOpen;
     out->security = tgtRsn ? MTK_SEC_RSN : MTK_SEC_OPEN;
-    out->scanning = scanRunning;
+    out->scanning = scanInFlight();
     out->auto_open = autoOpen;
     out->want_active = wantActive;
     out->front_end = (uint8_t)feMode;
