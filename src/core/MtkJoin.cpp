@@ -631,6 +631,8 @@ void WTLWireless::joinUp() {
     joinState = 5;
     csaBcnLossAt = 0;
     linkUpAt = ticks;
+    w6RxBase = rxPackets;                       // W6 counts the traffic of this connection from here
+    w6TxBase = txPackets;
     lastResult = MTK_JOIN_OK;
     rejoinPending = false;
     cmResult(MTK_JOIN_OK);

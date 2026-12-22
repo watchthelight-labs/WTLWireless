@@ -381,4 +381,23 @@ static void checksLeft(Core *d) {
     memset(&ri, 0, sizeof(ri));
     d->rateInfo(&ri);
     check(ri.from_txs == 0, "rate: a late data record while no link is up is not kept");
+
+    // the W6 baselines are taken when the next link comes up, not when the last one went down: packets counted in
+    // between belong to neither connection
+    {
+        bool lu = d->linkUp, po = d->portOpen;
+        uint8_t js = d->joinState;
+        d->rxPackets += 3;
+        d->txPackets += 3;
+        d->linkUp = true;
+        d->joinUp();
+        d->tick();
+        check(!d->w6Pass, "w6: packets counted before the link came up do not pass it");
+        d->rxPackets++;
+        d->txPackets++;
+        d->tick();
+        check(d->w6Pass, "w6: traffic both ways after the link came up still passes it");   // quiet twin
+        d->w6Pass = false;
+        d->linkUp = lu; d->portOpen = po; d->joinState = js;
+    }
 }

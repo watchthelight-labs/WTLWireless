@@ -475,7 +475,7 @@ private:
     uint32_t txInFlight = 0, txInFlightPeak = 0, txCapped = 0, txQueued = 0;
     bool coreReady = false;                    // firmware running and the station ready (bringUp)
     bool w6Pass = false;                       // this connection has passed traffic both ways (reset with every link)
-    uint32_t w6RxBase = 0, w6TxBase = 0;       // the packet counters when the link started
+    uint32_t w6RxBase = 0, w6TxBase = 0;       // the packet counters when the port opened (joinUp)
 
     // W8 HT/VHT: the AP's capabilities from its beacon, and what the association settled on
     bool htOn = true;                          // MtkHt in Info.plist
