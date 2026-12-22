@@ -174,6 +174,16 @@ int main() {
         CHECK("normal start: no subsystem reset", W.resets == 0 && W.funcOn == 1);
         finish(bt, p);
     }
+    // 2. FUNC_CTRL silent after a pass that sent every section (no section reused): reset and download again, as Linux does
+    //    on a 7925 FUNC_CTRL timeout
+    {
+        Script s; s.silentFuncOn = 1;
+        resetWorld(s);
+        FakeIntf *p; WTLWirelessBt *bt = startAndWait(p);
+        CHECK("silent FUNC_CTRL after a fresh download: subsystem reset", W.resets == 1);
+        CHECK("silent FUNC_CTRL after a fresh download: ready after the second pass", bt->prop("MtkBtState") == "ready" && W.funcOn == 2);
+        finish(bt, p);
+    }
     // 3. the same with sections left over from the previous boot (the 0.2.3 case) keeps working
     {
         Script s; s.silentFuncOn = 1; s.preloaded = true;
