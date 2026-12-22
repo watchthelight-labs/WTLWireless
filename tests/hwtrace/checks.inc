@@ -37,7 +37,55 @@ struct TxsPkt {
 void feedTxs(Core *d, const TxsPkt &p) { d->txStatus(p.b.data(), (uint32_t)p.b.size()); }
 }
 
+// ---- EDCA_UPDATE (mt7925_mcu_set_tx): four TLVs, the queue byte is the access class index BE 0, BK 1, VI 2, VO 3
+namespace {
+struct Edca { int queue; int aifs, ecwMin, ecwMax, txop; };
+bool edcaOf(int queue, Edca *out) {
+    auto it = g_model->lastUni.find(0x04);
+    if (it == g_model->lastUni.end() || it->second.size() != 4 + 4 * 12) return false;
+    for (int i = 0; i < 4; i++) {
+        const uint8_t *t = &it->second[4 + 12 * i];
+        if (t[4] != queue) continue;
+        *out = { t[4], t[10], t[6], t[7], t[8] | (t[9] << 8) };
+        return true;
+    }
+    return false;
+}
+bool edcaIs(int queue, int aifs, int ecwMin, int ecwMax, int txop) {
+    Edca e;
+    return edcaOf(queue, &e) && e.aifs == aifs && e.ecwMin == ecwMin && e.ecwMax == ecwMax && e.txop == txop;
+}
+}
+
+static void checksEdca(Core *d) {
+    // the fake AP's WMM element (BE 3 4/10 0, BK 7 4/10 0, VI 2 3/4 94, VO 2 2/3 47) as sent with the join
+    check(edcaIs(0, 3, 4, 10, 0) && edcaIs(1, 7, 4, 10, 0) && edcaIs(2, 2, 3, 4, 94) && edcaIs(3, 2, 2, 3, 47),
+          "edca: the AP's parameters go to the queue of their access class");
+    // an element with a different value for every class, in the order BK, BE, VO, VI to see that the ACI picks the queue
+    uint8_t ie[] = { 0xdd, 0x18, 0x00, 0x50, 0xf2, 0x02, 0x01, 0x01, 0x80, 0x00,
+                     0x25, 0x95, 0x11, 0x00,       // ACI 1 (BK): aifs 5, ecw 5/9, txop 17
+                     0x04, 0x86, 0x22, 0x00,       // ACI 0 (BE): aifs 4, ecw 6/8, txop 34
+                     0x66, 0x74, 0x33, 0x00,       // ACI 3 (VO): aifs 6, ecw 4/7, txop 51
+                     0x4a, 0x63, 0x44, 0x00 };     // ACI 2 (VI): aifs 10, ecw 3/6, txop 68
+    uint8_t save[512];
+    uint32_t saveLen = d->tgtIeLen;
+    memcpy(save, d->tgtIe, sizeof(save));
+    memcpy(d->tgtIe, ie, sizeof(ie));
+    d->tgtIeLen = sizeof(ie);
+    d->edca();
+    check(edcaIs(0, 4, 6, 8, 34) && edcaIs(1, 5, 5, 9, 17) && edcaIs(2, 10, 3, 6, 68) && edcaIs(3, 6, 4, 7, 51),
+          "edca: every class of a WMM element lands on its own queue");
+    // quiet twin: no WMM element, the station defaults in the same queue order
+    d->tgtIeLen = 0;
+    d->edca();
+    check(edcaIs(0, 3, 4, 10, 0) && edcaIs(1, 7, 4, 10, 0) && edcaIs(2, 2, 3, 4, 94) && edcaIs(3, 2, 2, 3, 47),
+          "edca: the defaults without a WMM element");
+    memcpy(d->tgtIe, save, sizeof(save));
+    d->tgtIeLen = saveLen;
+}
+
 static void checksLinked(Core *d) {
+    checksEdca(d);
     // two records of the AP in one packet are both counted (a Connac2 walk, header 8 and stride 32, finds none)
     uint32_t r0 = d->txsRecords;
     TxsRec data;

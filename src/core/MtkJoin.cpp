@@ -188,16 +188,17 @@ int WTLWireless::bssInfo(bool enable) {
     return rc;
 }
 
-// EDCA_UPDATE (mt7925_mcu_set_tx): station defaults, overridden by the AP's WMM parameter element
+// EDCA_UPDATE (mt7925_mcu_set_tx): station defaults, overridden by the AP's WMM parameter element. The arrays and the
+// queue byte are indexed by the access class index the firmware uses (mq_to_aci: BE 0, BK 1, VI 2, VO 3), which is the
+// ACI field of the WMM element.
 int WTLWireless::edca() {
-    uint8_t aifs[4] = {2, 2, 3, 7}, ecwMin[4] = {2, 3, 4, 4}, ecwMax[4] = {3, 4, 10, 10};
-    uint16_t txop[4] = {47, 94, 0, 0};
-    static const uint8_t aciToAc[4] = {2, 3, 1, 0};
+    uint8_t aifs[4] = {3, 7, 2, 2}, ecwMin[4] = {4, 4, 3, 2}, ecwMax[4] = {10, 10, 4, 3};
+    uint16_t txop[4] = {0, 0, 94, 47};
     for (const uint8_t *e = tgtIe, *end = tgtIe + tgtIeLen; e + 2 <= end && e + 2 + e[1] <= end; e += 2 + e[1]) {
         if (e[0] != 0xdd || e[1] < 24 || e[2] != 0x00 || e[3] != 0x50 || e[4] != 0xf2 || e[5] != 2 || e[6] != 1) continue;
         const uint8_t *r = e + 10;
         for (int i = 0; i < 4; i++, r += 4) {
-            uint8_t ac = aciToAc[(r[0] >> 5) & 3];
+            uint8_t ac = (r[0] >> 5) & 3;
             aifs[ac] = (r[0] & 0xf) < 2 ? 2 : (r[0] & 0xf);
             ecwMin[ac] = (r[1] & 0xf) ? (r[1] & 0xf) : 5;
             ecwMax[ac] = (r[1] >> 4) ? (r[1] >> 4) : 10;
