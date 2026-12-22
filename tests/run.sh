@@ -33,6 +33,14 @@ lists = [v["MtkAutoOpenSsids"] for v in p["IOKitPersonalities"].values() if "Mtk
 sys.exit(0 if lists and all(l == [] for l in lists) else 1)
 PYEOF
 [ $bad = 0 ] && echo "ok   plist: no open network is joined by default"
+# one version in the Makefile (kmod_info) and both Info.plist keys, so kextstat shows what the release says
+python3 -I - ../Makefile ../src/core/Info.plist <<'PYEOF' || { echo "FAIL version: Makefile and Info.plist differ"; bad=1; }
+import plistlib, re, sys
+mk = re.search(r"^KEXT_VERSION\s*:=\s*(\S+)", open(sys.argv[1]).read(), re.M).group(1)
+p = plistlib.load(open(sys.argv[2], "rb"))
+sys.exit(0 if p["CFBundleVersion"] == mk == p["CFBundleShortVersionString"] else 1)
+PYEOF
+[ $bad = 0 ] && echo "ok   version: Makefile and Info.plist agree"
 while read -r name val; do
   got=$(sed -n "s/^oracle-check $name //p" "$OUT/result.txt")
   if [ "$got" = "$val" ]; then echo "ok   oracle $name"; else echo "FAIL oracle $name: C $got, Python $val"; bad=1; fi
