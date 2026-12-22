@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+Not run on hardware: every change below is proven on a host only (`tests/hwtrace/run.sh`).
+
+- The driver-own request waits 3 ms after each CLR_OWN when ASPM L0s or L1 is enabled on the card, as mt76 does
+  (d53ab629cff5, MediaTek). The core now reads PCIe Link Control once at attach on every chip, logs it and publishes
+  `MtkPcieLinkCtl`. Only the card is read, not its parent bridge.
+- The kernel log now names the failing firmware step and the answer: patch semaphore answer, section, init, finish and
+  release results, the RAM download result, and the driver-own tries before the firmware.
+- Quiesce reads the interrupt mask registers back after clearing them, before it asks for driver own.
+- W6 counts traffic from the moment the port opens, not from the last teardown.
+- TX status: the comments called format 1 PPDU. It is the MPDU count record; PPDU is format 2, which the code already
+  dropped. New checks cover packets of 64, 112 and 160 bytes.
+
 ## 0.15.5 (2026-11-26): 5.9 GHz power limits, firmware command status
 
 Two small changes in the core, both taken from what mt76 changed in November 2026. The Wi-Fi menu part and the Bluetooth
