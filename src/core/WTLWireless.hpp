@@ -29,6 +29,7 @@
 #include "MtkDma.hpp"
 #include "MtkChip.h"
 #include "MtkRxDrop.h"
+#include "MtkPn.h"
 #include "MtkCoreApi.h"
 #include "MtkSupp.h"
 #include "MtkSuper.h"
@@ -397,7 +398,7 @@ private:
 
     // W2 WPA2-PSK
     mtk_supp supp = {};
-    bool suppActive = false, ptkInstalled = false;
+    bool suppActive = false, ptkInstalled = false, gtkInstalled = false;
     uint8_t secCipher = 0;                     // BSS_INFO_SEC cipher: 0 open, 4 CCMP
     uint8_t gtkId = 0;
     // keys the supplicant handed over; installed from the tick once the last EAPOL frame has left (secInstallService)
@@ -405,8 +406,9 @@ private:
     uint8_t pendingTk[16] = {}, pendingGtk[32] = {}, pendingGtkLen = 0, pendingGtkId = 0, pendingGtkRsc[8] = {};
     int32_t eapolSlot = -1;                    // TX slot of the last EAPOL frame we sent, -1 = freed
     uint32_t eapolSentAt = 0, secInstalls = 0, secInstallFails = 0;
-    // CCMP replay counters (mt76_check_ccmp_pn): 0-7 pairwise by TID, 8-15 group by TID; reset on key install
-    uint64_t rxPn[16] = {};
+    // CCMP replay counters (mt76_check_ccmp_pn): 0-7 pairwise by TID, then per group key id by TID (MtkPn.h)
+    uint64_t rxPn[MTK_PN_SLOTS] = {};
+    mtk_gkeys gkeys = {};
     uint32_t rxPnReplays = 0;
     uint32_t rxNoPn = 0, rxIcvErr = 0, rxCipherMismatch = 0, rxUnprotDrop = 0, rxTransDrop = 0, rxPortDrop = 0,
              rxEapol = 0, txEapolCount = 0, txPortDrop = 0, eapolQDropped = 0;

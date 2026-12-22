@@ -144,7 +144,7 @@ Callbacks must not sleep and must not call back into `tx` or `set_enabled`. The 
 
 ### Registry properties
 
-`ioreg -r -c WTLWireless -l -w0` shows `MtkState` (the current step as text), `MtkScan` (one line per cached network: SSID, channel, RSSI, security, `!` when not joinable), `MtkW1Bss` / `MtkW1Scan` / `MtkW1Join` (the machines' counters and last results), `MtkW2Sec` (handshake messages seen, bad MICs, replays, reinstall skips, missing PNs, ICV errors, cipher mismatches, unprotected / port / translation drops, key installs), `MtkCm` (connection manager decisions), `MtkW2Cmd` (in-dispatch violations, timeouts, failures, dead), the command results `MtkW2BssSec` / `MtkW2PtkInstall` / `MtkW2GtkInstall`, and the older `MtkW4*` to `MtkW9*` sets (scan, join, data path, rates, block ack). Never a key.
+`ioreg -r -c WTLWireless -l -w0` shows `MtkState` (the current step as text), `MtkScan` (one line per cached network: SSID, channel, RSSI, security, `!` when not joinable), `MtkW1Bss` / `MtkW1Scan` / `MtkW1Join` (the machines' counters and last results), `MtkW2Sec` (handshake messages seen, bad MICs, replays, reinstall skips, missing PNs, ICV errors, cipher mismatches, unprotected / port / translation drops, key installs), `MtkW2Gkey` (the group key id in use, the previous one, and how many group frames came under each: the replay counters are kept per key id, so a late frame of the old key cannot hold back the new one), `MtkCm` (connection manager decisions), `MtkW2Cmd` (in-dispatch violations, timeouts, failures, dead), the command results `MtkW2BssSec` / `MtkW2PtkInstall` / `MtkW2GtkInstall`, and the older `MtkW4*` to `MtkW9*` sets (scan, join, data path, rates, block ack). Never a key.
 
 ### What is not there
 

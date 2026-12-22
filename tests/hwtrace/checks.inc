@@ -84,8 +84,35 @@ static void checksEdca(Core *d) {
     d->tgtIeLen = saveLen;
 }
 
+// ---- group replay counters per key id (MtkPn.h through secInstallService and pnAccept)
+static void checksGroupKeys(Core *d) {
+    auto install = [&](uint8_t id, uint64_t rsc) {
+        d->pendingGtkSet = true;
+        d->pendingGtkId = id;
+        d->pendingGtkLen = 16;
+        for (int i = 0; i < 6; i++) d->pendingGtkRsc[i] = (uint8_t)(rsc >> (8 * i));
+        d->secInstallService();
+    };
+    auto accept = [&](int group, unsigned tid, unsigned kid, uint64_t pn) {
+        return d->pnAccept(mtk_pn_slot(&d->gkeys, group, tid, kid), pn);
+    };
+    d->secReset();                                // a new association: no group key yet
+    install(1, 50000);
+    bool a = accept(1, 0, 1, 50001);
+    bool b = !accept(1, 0, 1, 50001);             // a replay is still a replay
+    install(2, 0);                                // the AP rekeys, its counter starts over
+    bool c = accept(1, 0, 2, 1);
+    bool e = accept(1, 0, 1, 50002);              // a late frame of the old key does not raise the new key's counter
+    bool f = accept(1, 0, 2, 2);
+    check(a && b && c && e && f, "gtk: a late frame of the old key does not hold back the new key");
+    // quiet twin: the pairwise counters and the other TIDs are not touched by the group rekey
+    check(accept(0, 0, 1, 5) && accept(1, 3, 2, 1), "gtk: pairwise and other TIDs keep their own counters");
+    d->secReset();
+}
+
 static void checksLinked(Core *d) {
     checksEdca(d);
+    checksGroupKeys(d);
     // two records of the AP in one packet are both counted (a Connac2 walk, header 8 and stride 32, finds none)
     uint32_t r0 = d->txsRecords;
     TxsRec data;

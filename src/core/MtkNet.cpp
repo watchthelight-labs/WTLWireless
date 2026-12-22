@@ -256,7 +256,7 @@ void WTLWireless::rxFrame(const uint8_t *p, uint32_t len) {
         uint32_t want = (group && tgtGroup == 2) ? 2u : 4u;
         if (!decrypted || secMode != want) { rxCipherMismatch++; return; }
         if (secMode == 4) {
-            if (hasPn) pnSlot = (group ? 8 : 0) + ((sub & 8) ? (f[24] & 0x7) : 0);   // replay counter: key, TID
+            if (hasPn) pnSlot = mtk_pn_slot(&gkeys, group, (sub & 8) ? (f[24] & 0x7u) : 0u, (rxd1 >> 21) & 3);   // key, TID
             else rxNoPn++;                                            // no group 1: the PN is not reported
         }
     } else if (tgtRsn && !eapol) {
@@ -374,7 +374,7 @@ void WTLWireless::rxTranslated(const uint8_t *p, uint32_t len, const uint8_t *f,
         rxTransNoG4++;
     }
     if (tgtRsn && secMode == 4) {
-        if (hasPn && (group || g4)) pnSlot = (group ? 8 : 0) + (int)pnTid;
+        if (hasPn && (group || g4)) pnSlot = mtk_pn_slot(&gkeys, group, pnTid, (rxd1 >> 21) & 3);
         else rxNoPn++;                                                // no PN, or a unicast frame with no TID to file it under
     }
     mbuf_t m = rxMbuf(f, f + 6, f + 12, flen - 12);
@@ -743,6 +743,9 @@ void WTLWireless::publishW6() {
     snprintf(s, sizeof(s), "state %u joins %u fails %u last %u rejoins %u authtx %u assoctx %u tries %u", joinState, joins,
              joinFailures, lastResult, rejoins, authTx, assocTx, joinTries);
     setProperty("MtkW1Join", s);
+    snprintf(s, sizeof(s), "id %u prev %d frames cur %u old %u odd %u (last odd id %u)", gkeys.cur,
+             gkeys.prev_valid ? (int)gkeys.prev : -1, gkeys.seen_cur, gkeys.seen_prev, gkeys.seen_odd, gkeys.last_odd);
+    setProperty("MtkW2Gkey", s);
     snprintf(s, sizeof(s), "m1 %u m2 %u m3 %u m4 %u g1 %u g2 %u badmic %u replays %u reinst %u pnreplay %u nopn %u icv %u mismatch %u unprot %u portdrop %u trans %u eapol rx %u tx %u qdrop %u installs %u/%u",
              supp.m1, supp.m2, supp.m3, supp.m4, supp.g1, supp.g2, supp.bad_mic, supp.replays, supp.reinstall_skipped, rxPnReplays, rxNoPn,
              rxIcvErr, rxCipherMismatch, rxUnprotDrop, rxPortDrop, rxTransDrop, rxEapol, txEapolCount, eapolQDropped, secInstalls,
