@@ -21,7 +21,7 @@ rm "$OUT/trace.2.txt"
 LC_ALL=C sort -u -o "$OUT/functions-run.txt" "$OUT/functions-run.txt"
 
 # every non-static driver function in the compiled objects, minus the ones that ran
-nm -g -U $(ls "$B"/obj/*.o | grep -v '/hw_') | awk 'NF==3 && $2=="T" {print $3}' | sed 's/^_//' | c++filt \
+nm -g --defined-only $(ls "$B"/obj/*.o | grep -v '/hw_') | awk 'NF==3 && $2=="T" {print $3}' | sed -e 's/^_\(_Z\)/\1/' -e 's/^_\([^Z]\)/\1/' | c++filt \
     | sed 's/(.*//' | grep -E '^(WTLWireless::|MtkWlan::|mtk_)' | LC_ALL=C sort -u > "$OUT/functions-all.txt"
 LC_ALL=C comm -23 "$OUT/functions-all.txt" "$OUT/functions-run.txt" > "$OUT/functions-not-run.txt"
 LC_ALL=C comm -12 "$OUT/functions-all.txt" "$OUT/functions-run.txt" > "$OUT/functions-run-public.txt"

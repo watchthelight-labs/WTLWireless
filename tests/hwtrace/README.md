@@ -2,7 +2,7 @@
 # hwtrace
 
 Host-side proof tool for changes that must not alter what the WTLWireless core does to the hardware, such as moving chip constants
-into the table in `MtkChip.cpp`. It compiles the driver's real sources on the Mac
+into the table in `MtkChip.cpp`. It compiles the driver's real sources on a Mac or a Linux host
 (plain user space, clang, UBSan), runs the bring-up against a fake MT7925 and records every register access, MCU
 message, firmware chunk, DMA ring setup and TX frame as one text line. Two versions of the driver source give the same
 trace if and only if they do the same thing to the hardware (as far as the fake device can tell).

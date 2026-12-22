@@ -25,6 +25,13 @@
 #include <unistd.h>
 #include <dlfcn.h>
 #include <cxxabi.h>
+#if defined(__GLIBC__) && !__GLIBC_PREREQ(2, 38)   // strlcpy came with glibc 2.38
+static inline size_t strlcpy(char *d, const char *s, size_t n) {
+    size_t l = strlen(s);
+    if (n) { size_t c = l < n ? l : n - 1; memcpy(d, s, c); d[c] = 0; }
+    return l;
+}
+#endif
 #define private public
 #define protected public
 #endif

@@ -47,4 +47,5 @@ done
 fail=0
 for p in "${pids[@]}"; do wait "$p" || fail=1; done
 [ $fail = 0 ] || { echo "build.sh: compile failed" >&2; exit 1; }
-clang++ $UBSAN "${objs[@]}" "$FWDIR/MtkFirmware.o" -o "$B/hwtrace"
+LDF=""; [ "$(uname)" = Darwin ] || LDF=-rdynamic      # dladdr finds the driver's own function names on Linux too
+clang++ $UBSAN $LDF "${objs[@]}" "$FWDIR/MtkFirmware.o" -o "$B/hwtrace"

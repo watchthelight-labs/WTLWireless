@@ -188,7 +188,7 @@ void Mt7925Model::mcuReply(uint8_t eid, uint8_t seq, const std::vector<uint8_t> 
     p32(pkt.data(), (7u << 27) | (uint32_t)pkt.size());
     pkt[36] = eid;
     pkt[37] = seq;
-    memcpy(pkt.data() + bodyAt, body.data(), body.size());
+    if (!body.empty()) memcpy(pkt.data() + bodyAt, body.data(), body.size());
     hw_trace("RXMCU eid 0x%02x seq %u len %zu fnv %08x", eid, seq, pkt.size(), fnv(pkt.data(), pkt.size()));
     rxInject((int)rxqMcu(), pkt.data(), (uint32_t)pkt.size());
 }
