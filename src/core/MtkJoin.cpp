@@ -97,6 +97,7 @@ void WTLWireless::noteMgmt(const uint8_t *p, uint32_t len) {
         if (p[off] != wantFc) continue;
         if (memcmp(p + off + 4, mac, 6) != 0 || memcmp(p + off + 10, tgtBssid, 6) != 0) continue;
         uint32_t n = len - off;
+        if (n < 30) continue;                   // auth and assoc response fields end at byte 29; a shorter frame would read the last one's bytes
         if (n > sizeof(mgmt)) n = sizeof(mgmt);
         memcpy(mgmt, p + off, n);
         mgmtLen = n;

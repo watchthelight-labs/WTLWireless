@@ -133,7 +133,30 @@ static void checksW6Pass(Core *d) {
     check(w6Steps() == n0 + 1, "w6: the pass step is logged once per connection");
 }
 
+// the join matcher: an auth or association response needs its fixed fields (30 bytes)
+static void checksJoinFrames(Core *d) {
+    uint8_t fr[32 + 40];
+    auto make = [&](uint32_t flen) {
+        memset(fr, 0, sizeof(fr));
+        fr[32] = 0xb0;
+        memcpy(fr + 32 + 4, d->mac, 6);
+        memcpy(fr + 32 + 10, d->tgtBssid, 6);
+        d->wantFc = 0xb0;
+        d->mgmtLen = 0;
+        d->noteMgmt(fr, 32 + flen);
+    };
+    make(24);
+    check(d->mgmtLen == 0, "join: a 24 byte auth frame is not taken");
+    make(29);
+    check(d->mgmtLen == 0, "join: a 29 byte auth frame is not taken");
+    make(30);
+    check(d->mgmtLen == 30, "join: a full auth frame is taken");
+    d->wantFc = 0;
+    d->mgmtLen = 0;
+}
+
 static void checksLinked(Core *d) {
+    checksJoinFrames(d);
     checksW6Pass(d);
     for (int i = 0; i < 4; i++) d->txBaRequest();            // four unanswered ADDBA requests on this link
     check(d->txBaRequests >= 4 && d->txBaTries == 4, "ba: four requests on a link use up that link's attempts");
