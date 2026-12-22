@@ -110,6 +110,202 @@ static void checksGroupKeys(Core *d) {
     d->secReset();
 }
 
+// ---- the key id and the Key RSC of the group replay counters, from the receive descriptors up to the counter itself
+// A protected group data frame, as the card hands it over: RXD1 group 1 (the PN) and the key id in bits 22:21, SEC_MODE 4.
+// translated = the firmware made it an 802.3 frame (RXD2 HDR_TRANS).
+static void rxGroupFrame(Core *d, unsigned kid, uint64_t pn, bool translated) {
+    uint8_t p[48 + 24 + 8 + 8] = {};
+    uint32_t rxd1 = (1u << 16) | (kid << 21);
+    uint32_t rxd2 = 4u << 16;
+    uint8_t *f = p + 48;
+    uint32_t flen;
+    if (translated) {
+        rxd2 |= 1u << 7;
+        memset(f, 0xff, 6);                            // DA: broadcast
+        f[6] = 0x02; f[7] = 0x11; f[8] = 0x22; f[9] = 0x33; f[10] = 0x44; f[11] = 0x55;   // SA: not us
+        f[12] = 0x08; f[13] = 0x00;
+        flen = 14 + 20;
+    } else {
+        f[0] = 0x08; f[1] = 0x42;                      // data, FromDS, protected
+        memset(f + 4, 0xff, 6);
+        memcpy(f + 10, d->tgtBssid, 6);
+        f[16] = 0x02; f[17] = 0x11; f[18] = 0x22; f[19] = 0x33; f[20] = 0x44; f[21] = 0x55;
+        memcpy(f + 24, "\xaa\xaa\x03\x00\x00\x00\x08\x00", 8);
+        flen = 24 + 8 + 4;
+    }
+    for (int i = 0; i < 6; i++) p[32 + i] = (uint8_t)(pn >> (8 * i));
+    memcpy(p + 4, &rxd1, 4);
+    memcpy(p + 8, &rxd2, 4);
+    uint32_t len = 48 + flen;
+    memcpy(p, &len, 4);
+    d->rxCtrl |= 1u << 30;                             // LAST_SEC0
+    d->rxFrame(p, len);
+}
+
+static void checksGroupRx(Core *d) {
+    bool po = d->portOpen, rsn = d->tgtRsn;
+    uint8_t tg = d->tgtGroup;
+    d->portOpen = true;
+    d->tgtRsn = true;
+    d->tgtGroup = 4;
+    auto install = [&](uint8_t id, uint64_t rsc) {
+        d->pendingGtkSet = true;
+        d->pendingGtkId = id;
+        d->pendingGtkLen = 16;
+        for (int i = 0; i < 6; i++) d->pendingGtkRsc[i] = (uint8_t)(rsc >> (8 * i));
+        d->secInstallService();
+    };
+    d->secReset();
+    for (int i = 8; i < MTK_PN_SLOTS; i++) d->rxPn[i] = 0;
+    install(1, 50000);                                 // the first group key: its counters start at its Key RSC
+    bool seeded = true;
+    for (int i = 0; i < 8; i++) seeded = seeded && d->rxPn[16 + i] == 50000 && d->rxPn[8 + i] == 0 && d->rxPn[24 + i] == 0;
+    check(seeded, "gtk: the counters of a new key start at its Key RSC, those of the other ids are left alone");
+    install(2, 0);                                     // the AP rekeys: id 2 is current, id 1 the previous key
+    check(d->rxPn[16] == 50000 && d->rxPn[24] == 0, "gtk: a rekey seeds only the new key's counters");
+    // the key id in RXD1 bits 22:21 decides which counter set a frame is filed under; the delivery itself (mbufs) is not run here
+    for (int translated = 0; translated < 2; translated++) {
+        const char *how = translated ? "translated" : "802.11";
+        char msg[160];
+        mtk_gkeys &g = d->gkeys;
+        uint32_t cur = g.seen_cur, prev = g.seen_prev, odd = g.seen_odd;
+        rxGroupFrame(d, 2, 10, translated);
+        snprintf(msg, sizeof(msg), "gtk rx (%s): key id 2 in the descriptor is the current key", how);
+        check(g.seen_cur == cur + 1 && g.seen_prev == prev && g.seen_odd == odd, msg);   // quiet twin
+        rxGroupFrame(d, 1, 10, translated);
+        snprintf(msg, sizeof(msg), "gtk rx (%s): key id 1 in the descriptor is the previous key", how);
+        check(g.seen_cur == cur + 1 && g.seen_prev == prev + 1 && g.seen_odd == odd, msg);
+        rxGroupFrame(d, 3, 10, translated);
+        snprintf(msg, sizeof(msg), "gtk rx (%s): key id 3 in the descriptor is neither, and is counted as such", how);
+        check(g.seen_odd == odd + 1 && g.last_odd == 3 && g.seen_cur == cur + 1 && g.seen_prev == prev + 1, msg);
+        rxGroupFrame(d, 0, 10, translated);
+        snprintf(msg, sizeof(msg), "gtk rx (%s): key id 0 in the descriptor is neither", how);
+        check(g.seen_odd == odd + 2 && g.last_odd == 0, msg);
+    }
+    d->secReset();
+    d->portOpen = po;
+    d->tgtRsn = rsn;
+    d->tgtGroup = tg;
+}
+
+// ---- AP channel switch and beacon loss (boot-arg mtkcsa=1): the decisions of csaNote, csaService and the tick.
+// The announcement parser has its own test (tests/native); here the state machine runs on the live core.
+static void checksCsa(Core *d) {
+    bool on = d->csaOn;
+    check(d->joinState == 5, "csa: the checks run on a joined link");
+    // a channel of the domain that the width rule can follow from where we are
+    uint8_t to = 0, list[48];
+    uint32_t n2, n = d->domainChannels(list, nullptr, &n2);
+    for (uint32_t i = 0; i < n && !to; i++) {
+        mtk_csa t;
+        memset(&t, 0, sizeof(t));
+        t.flags = MTK_CSA_F_CSA;
+        t.new_ch = list[i];
+        uint8_t bw, center;
+        if (list[i] != d->tgtCh && mtk_csa_target(&t, d->tgtCh, d->chBw, d->apHt, d->apVht, d->maxBw, &bw, &center) == 0) to = list[i];
+    }
+    check(to != 0, "csa: a followable channel was found for the checks");
+    mtk_csa a;
+    memset(&a, 0, sizeof(a));
+    a.flags = MTK_CSA_F_CSA;
+    a.new_ch = to;
+    a.count = 0;
+    a.cur_ch = d->tgtCh;
+    mtk_csa none;
+    memset(&none, 0, sizeof(none));
+    none.cur_ch = d->tgtCh;
+
+    uint32_t seen = d->csaSeen, cancel = d->csaCancel, fail = d->csaFail;
+    d->csaOn = false;
+    d->csaNote(a, true, false);
+    check(d->csaState == 0 && d->csaSeen == seen, "csa: an announcement is ignored while mtkcsa is off");    // quiet twin
+    d->csaOn = true;
+    d->csaNote(a, true, false);
+    check(d->csaState == 1 && d->csaCh == to && d->csaSeen == seen + 1, "csa: an announcement of a followable channel is recorded");
+    d->csaNote(a, true, false);
+    check(d->csaState == 1 && d->csaSeen == seen + 1, "csa: the same announcement again is not a second one");   // quiet twin
+    mtk_csa cut = none;
+    cut.flags = MTK_CSA_F_BAD;
+    d->csaNote(cut, false, false);
+    check(d->csaState == 1 && d->csaCancel == cancel, "csa: a cut-off frame does not withdraw the announcement");   // quiet twin
+    d->csaNote(none, false, false);
+    check(d->csaState == 0 && d->csaCancel == cancel + 1, "csa: a beacon on our channel without the announcement withdraws it");
+    d->csaNote(none, false, false);
+    check(d->csaCancel == cancel + 1, "csa: a beacon without an announcement changes nothing when none is pending");   // quiet twin
+    mtk_csa own = a;
+    own.new_ch = d->tgtCh;
+    d->csaNote(own, true, false);
+    check(d->csaState == 0 && d->csaSeen == seen + 1, "csa: an announcement of our own channel is not followed");
+    uint8_t js = d->joinState;
+    d->joinState = 4;
+    d->csaNote(a, true, false);
+    check(d->csaState == 0, "csa: no announcement is taken before the link is up");
+    d->joinState = js;
+    d->csaState = 2;                                  // a switch that runs: a new announcement does not disturb it
+    d->csaNote(a, true, false);
+    check(d->csaSeen == seen + 1 && d->csaState == 2, "csa: an announcement while the switch runs is ignored");
+    d->csaStop();
+
+    // a target the card cannot follow (another band) is recorded, and the service ends it by a rejoin at the switch time
+    mtk_csa far = a;
+    far.new_ch = d->tgtCh > 14 ? 6 : 36;
+    d->csaNote(far, true, false);
+    check(d->csaState == 1 && !d->csaOk, "csa: a target on another band is recorded as not followable");
+    d->csaAt = d->ticks + 5000;
+    d->csaService();
+    check(d->csaState == 1 && d->csaFail == fail, "csa: the service waits for the switch time");       // quiet twin
+    d->csaAt = d->ticks;
+    d->csaService();
+    check(d->csaState == 0 && d->csaFail == fail + 1 && d->deauthPending, "csa: a target that cannot be followed ends in a rejoin");
+    d->deauthPending = false;
+    d->csaNote(a, true, false);                       // followable, but the radio is held by another ROC
+    d->csaAt = d->ticks;
+    d->rocHeld = true;
+    d->csaService();
+    check(d->csaState == 0 && d->csaFail == fail + 2 && d->deauthPending && !d->rocHeld, "csa: a busy ROC ends in a rejoin and is released");
+    d->deauthPending = false;
+    d->csaNote(a, true, false);
+    d->joinState = 4;                                 // the link went away under the pending switch
+    d->csaService();
+    check(d->csaState == 0 && d->csaCancel == cancel + 2, "csa: a switch pending when the link ends is dropped");
+    d->joinState = js;
+
+    // beacon loss: the firmware's event ends the link only when no beacon of the AP was heard in the next 3 s
+    auto lossEvent = [&]() {
+        uint8_t ev[64] = {};
+        ev[36] = 0x0c;                                // MCU_UNI_EVENT_BSS_BEACON_LOSS
+        ev[38] = 1u << 2;                             // unsolicited
+        ev[52] = 4;                                   // reason
+        d->noteEvent(ev, 54);
+    };
+    uint32_t loss = d->csaBcnLoss, held = d->csaBcnLossHeld;
+    d->csaOn = false;
+    lossEvent();
+    check(d->csaBcnLoss == loss && !d->csaBcnLossAt, "csa: the loss event is not looked at while mtkcsa is off");    // quiet twin
+    d->csaOn = true;
+    d->csaNote(a, true, false);
+    lossEvent();
+    check(d->csaBcnLoss == loss + 1 && !d->csaBcnLossAt, "csa: a loss event while a switch is pending is counted and not judged");
+    d->csaStop();
+    lossEvent();
+    check(d->csaBcnLoss == loss + 2 && d->csaBcnLossAt != 0, "csa: a loss event on a joined link starts the 3 s wait");
+    d->csaBcnLossAt = d->ticks - 3000 ? d->ticks - 3000 : 1;
+    d->csaLastBcn = d->csaBcnLossAt + 1;              // a beacon of the AP came in after the event
+    d->tick();
+    check(d->csaBcnLossHeld == held + 1 && d->joinState == 5 && !d->deauthPending && !d->csaBcnLossAt,
+          "csa: a loss event with beacons still arriving keeps the link");
+    lossEvent();
+    d->csaBcnLossAt = d->ticks - 2998 ? d->ticks - 2998 : 1;
+    d->csaLastBcn = d->csaBcnLossAt - 1;
+    d->tick();
+    check(d->csaBcnLossAt != 0 && d->joinState == 5, "csa: the wait is not over before 3 s");                       // quiet twin
+    d->csaBcnLossAt = d->ticks - 3000 ? d->ticks - 3000 : 1;
+    d->csaLastBcn = d->csaBcnLossAt - 1;              // no beacon since the event
+    d->tick();
+    check(d->csaBcnLossHeld == held + 1 && d->joinState != 5 && d->lastResult == MTK_JOIN_AP_LEFT, "csa: a loss we hear too ends the link");
+    d->csaOn = on;
+}
+
 // W6 pass: once per connection, and only for traffic that connection carried
 static int w6Steps() {
     int n = 0;
@@ -180,6 +376,14 @@ static void checksRxPoll(Core *d) {
     dsc[1] = (1u << 31) | (0x3fffu << 16);
     check(d->rxPoll(r, &len) && len == r.bufSize, "rxpoll: a length beyond the buffer is cut to the buffer");
     dsc[1] = keep;
+}
+
+// does the core give its ops table to a front end now?
+static bool opsOffered(Core *d) {
+    const mtk_core_ops_v6 *ops = nullptr;
+    void *ctx = nullptr;
+    const OSSymbol *sym = OSSymbol::withCString(MTK_CORE_OPS_V6);
+    return d->callPlatformFunction(sym, false, &ops, &ctx, nullptr, nullptr) == kIOReturnSuccess && ops;
 }
 
 // a core whose bring-up failed offers no ops table
@@ -255,6 +459,7 @@ static void checksLinked(Core *d) {
     check(!d->baMayAsk(), "ba: a fifth request on the same link is not allowed");
     checksEdca(d);
     checksGroupKeys(d);
+    checksGroupRx(d);
     // two records of the AP in one packet are both counted (a Connac2 walk, header 8 and stride 32, finds none)
     uint32_t r0 = d->txsRecords;
     TxsRec data;
@@ -345,6 +550,7 @@ static void checksLinked(Core *d) {
     check(ri.from_txs == 1 && ri.phy == MTK_PHY_VHT && ri.bw_mhz == 80, "rate: a management record does not replace the data rate");
     d->txBaRequest();
     check(d->txBaSsn == 301, "ba: the ADDBA start sequence is the last data record's number plus one");
+    checksCsa(d);                                   // last: it ends with the link going down
 }
 
 static void checksLeft(Core *d) {

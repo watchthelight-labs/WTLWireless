@@ -11,7 +11,7 @@ scripts under `tests/`); the tools that need macOS were not compiled there.
 - `tests/hwtrace` reports waits that do not finish, keeps long trace lines whole, stops a hung run after 120 s, and checks
   every 32-bit DMA request in the source. Its usage line lists all options. `selftest.sh` runs with GNU sed.
 - `tests/hwtrace` can fail every allocation, wait and firmware reply of the bring-up once (1134 places, one run each), and
-  can take the card off the bus from every register access on (2217 points). A run passes when the driver stops and says so,
+  can take the card off the bus from every register access on (2218 points). A run passes when the driver stops and says so,
   recovers, or leaves a trace; a crash, a hang, a leaked object or DMA block and DMA left enabled after `stop()` fail it.
   Cases that are accepted are in `tests/hwtrace/fault-accepted.txt`, each with its reason. `run.sh` runs the sweep (about 90 s).
 - The sweep found one defect, fixed in the core below: when the card is gone during `hwStart` or `reload`, `ringReset` took
@@ -31,6 +31,7 @@ scripts under `tests/`); the tools that need macOS were not compiled there.
 - `mtkwifi` prints UTF-8 network names, removes its temp file after a failed save, refuses a key file that is not root-owned or
   is group or other accessible, and shows `rx_pn_replays` in status. The README lists the `pmk` command.
 - `make test` and a new GitHub workflow run all host tests.
+  `tests/tools` fails when a `tests/*/run.sh` is missing from `make test`, the workflow or the README.
 - Core: TX status is parsed with a 16 byte header and 48 byte records (Connac3 `PKT_TYPE_TXS`; pull request 20 by Zephyr). The
   rate and the ADDBA start sequence come from data frames of the current link only. The comments called format 1 PPDU; it is the
   MPDU count record, and PPDU is format 2, which the code already dropped. New checks cover packets of 64, 112 and 160 bytes.
@@ -63,6 +64,11 @@ scripts under `tests/`); the tools that need macOS were not compiled there.
 - `tests/hwtrace --checks` runs unit checks on the live core (also inside the scenario that the fault sweep uses), and
   `tests/run.sh` checks the plist and that the Makefile and `Info.plist` carry the same version. The README covers `MtkW6Csa*`,
   `MtkW2Gkey` and `MtkW6Pass`.
+- The unit checks also run: the group key id taken from the receive descriptor on both receive paths and the seeding of a new
+  key's counters with the Key RSC; the ops table gate before `start()` and after a failed one; the channel switch and
+  beacon loss decisions with `mtkcsa=1` (they ran on no host test before); `stop()` waiting for a running front end fallback
+  (`--bootarg mtkfe=native --stopbusy`); and the user client reading the core pointer once (checked as text, the user client is
+  not part of the harness). The shim hands the `mtkfe` text to the core again when a run names it.
 - Native: Tahoe builds define `getHW_ADDR` (in the source of 0.15.4 and 0.15.5 the Tahoe builds declare it without defining it).
 - Native: the join state is cleared before the core starts the join and put back when the core refuses the join; the candidate
   list bytes are traced only when candidates are on; a scan result with no measured RSSI (-127) no longer carries the

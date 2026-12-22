@@ -277,14 +277,13 @@ inline void clock_get_uptime(uint64_t *t) { *t = hw_uptime(); }
 inline void absolutetime_to_nanoseconds(uint64_t a, uint64_t *ns) { *ns = a; }
 inline bool PE_parse_boot_argn(const char *k, void *out, int n) {
     uint32_t v;
+    if (n > 4) {                                   // a text argument: only mtkfe, and only when the run asks for "--bootarg mtkfe=native"
+        if (strcmp(k, "mtkfe") || !hw_bootarg(k, &v)) return false;
+        strlcpy((char *)out, "native", (size_t)n);
+        return true;
+    }
     if (n != 4 || !hw_bootarg(k, &v)) return false;
     memcpy(out, &v, 4);
-    return true;
-}
-// the machine boots with mtkfe=native
-inline bool PE_parse_boot_arg_str(const char *k, char *out, int n) {
-    if (strcmp(k, "mtkfe")) return false;
-    strlcpy(out, "native", (size_t)n);
     return true;
 }
 typedef void *thread_call_t;
