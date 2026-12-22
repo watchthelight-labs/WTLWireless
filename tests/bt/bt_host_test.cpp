@@ -236,6 +236,22 @@ int main() {
         p->gate = true;
         waitWorkers();
     }
+    // 7. a second loader on the same interface: refused when the archived MtkBt class is registered
+    {
+        resetWorld(Script{});
+        OSMetaClass::registry().push_back("MtkBt");
+        FakeIntf *p = new FakeIntf;
+        WTLWirelessBt *bt = new WTLWirelessBt;
+        bool ok = bt->start(p);
+        CHECK("MtkBt.kext loaded: start refuses", !ok);
+        CHECK("MtkBt.kext loaded: MtkBtConflict set on the interface", p->prop("MtkBtConflict") != "");
+        waitWorkers();
+        CHECK("MtkBt.kext loaded: the interface is never opened", p->opened == 0 && W.queries == 0);
+        resetWorld(Script{});
+        FakeIntf *q; WTLWirelessBt *good = startAndWait(q);
+        CHECK("no MtkBt class: starts and loads", good->prop("MtkBtState") == "ready" && q->prop("MtkBtConflict") == "");
+        finish(good, q);
+    }
     printf("%s\n", fails ? "bt host test: FAILED" : "bt host test: all ok");
     return fails ? 1 : 0;
 }

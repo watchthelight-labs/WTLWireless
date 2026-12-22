@@ -273,7 +273,7 @@ new names.
    macOS keeps its saved networks and paired devices.
 
 Do not run old and new together. If `MtkWlan.kext` is still loaded, the new driver leaves the card to it and says so
-in the `MtkConflict` property of the card's PCI device. In commands, the class names are now `WTLWireless`,
+in the `MtkConflict` property of the card's PCI device. The Bluetooth part does the same when `MtkBt.kext` is loaded: it leaves the chip alone and sets `MtkBtConflict` on the USB interface. That works when the old kext is already loaded as this one starts; a later load is not caught, so take `MtkBt.kext` out of the config in any case. In commands, the class names are now `WTLWireless`,
 `WTLWirelessNative` and `WTLWirelessBt`; the property names (`MtkState`, `MtkNative...`, `MtkBt...`) are unchanged.
 
 ### Without the Wi-Fi menu

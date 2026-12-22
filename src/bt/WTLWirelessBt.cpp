@@ -842,7 +842,24 @@ void WTLWirelessBt::worker(void *arg, wait_result_t) {
     me->release();
 }
 
+// The archived MtkBt.kext (class MtkBt) matches the same interface. Two loaders on one chip would each send FUNC_CTRL
+// at shutdown and each count its own resets, so this one leaves when the old class is registered. It cannot stop an
+// MtkBt.kext that loads later; the README tells people to take that entry out.
+static bool olderLoaderPresent() {
+    const OSSymbol *name = OSSymbol::withCString("MtkBt");
+    bool yes = name && OSMetaClass::getMetaClassWithName(name) != nullptr;
+    if (name)
+        name->release();
+    return yes;
+}
+
 bool WTLWirelessBt::start(IOService *provider) {
+    if (olderLoaderPresent()) {
+        provider->setProperty("MtkBtConflict", "MtkBt.kext is loaded too and keeps the chip: take MtkBt.kext out of the "
+                                               "OpenCore config to use WTLWireless");
+        IOLog("WTLWirelessBt: MtkBt.kext is loaded too, leaving the chip to it (remove the old kext from the config)\n");
+        return false;
+    }
     if (!IOService::start(provider))
         return false;
     intf = OSDynamicCast(IOUSBHostInterface, provider);
