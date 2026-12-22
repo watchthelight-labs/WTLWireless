@@ -270,12 +270,17 @@ int WTLWireless::loadPatch() {
     int sem = patchSem(true);
     setNum("MtkW3PatchSemGet", (uint32_t)sem);
     if (sem == PATCH_IS_DL) return 0;
-    if (sem != PATCH_NOT_DL_SEM_SUCCESS) return -1;
+    if (sem != PATCH_NOT_DL_SEM_SUCCESS) {
+        IOLog("WTLWireless: patch download: semaphore get answered %d (2 taken, 1 already downloaded, 0 refused, below 0 no answer)\n", sem);
+        return -1;
+    }
 
     uint32_t nRegion = be32(fw + 44);        // hdr->desc.n_region (desc at 32, n_region at +12)
     setNum("MtkW3PatchSections", nRegion);
-    int ret = 0;
+    int ret = 0, init = 0, finish = 0;
+    uint32_t sect = 0;
     for (uint32_t i = 0; i < nRegion && !ret; i++) {
+        sect = i;
         const uint8_t *sec = fw + 96 + i * 64;  // sizeof(patch_hdr) = 96, sizeof(patch_sec) = 64
         if ((be32(sec) & 0xffff) != 0x2) { ret = -2; break; }   // PATCH_SEC_TYPE_INFO
         uint32_t offs = be32(sec + 4), addr = be32(sec + 12), len = be32(sec + 16), info = be32(sec + 20);
@@ -287,6 +292,7 @@ int WTLWireless::loadPatch() {
         }
         if (offs + len > *chip->patch.len) { ret = -3; break; }
         int r = initDownload(addr, len, mode);
+        init = r;
         setNum(i ? "MtkW3PatchInit1" : "MtkW3PatchInit0", (uint32_t)r);
         if (r) { ret = -4; break; }
         if (sendScatter(fw + offs, len)) { ret = -5; break; }
@@ -294,12 +300,15 @@ int WTLWireless::loadPatch() {
     if (!ret) {
         uint8_t req[4] = {0};               // check_crc = 0
         int st = mcuCmd(CMD_PATCH_FINISH_REQ, req, sizeof(req));
+        finish = st;
         setNum("MtkW3PatchFinish", (uint32_t)st);
         if (st) ret = -6;
     }
     int rel = patchSem(false);
     setNum("MtkW3PatchSemRelease", (uint32_t)rel);
     if (rel != PATCH_REL_SEM_SUCCESS && !ret) ret = -7;
+    if (ret) IOLog("WTLWireless: patch download: result %d at section %u of %u (init %d, finish %d, semaphore release %d)\n",
+                   ret, sect, nRegion, init, finish, rel);
     return ret;
 }
 
@@ -419,7 +428,11 @@ int WTLWireless::hwStart() {
     int fw = fwOwn(), drv = drvOwn();
     setNum("MtkW3FwOwnTries", (uint32_t)fw);
     setNum("MtkW3DrvOwnTries", (uint32_t)drv);
-    if (drv < 0) { step("W3 fail: drv_own before firmware"); return -4; }
+    if (drv < 0) {
+        IOLog("WTLWireless: drv_own before firmware failed (fw_own %d, drv_own %d)\n", fw, drv);
+        step("W3 fail: drv_own before firmware");
+        return -4;
+    }
     rmw(PCIE_MAC_PM, 1u << 8, 1u << 8);                                           // L0S_DIS
 
     setProperty("MtkFwPatchSha256", chip->patch.sha256);
@@ -430,7 +443,11 @@ int WTLWireless::hwStart() {
     step("W3 patch done");
     int r = loadRam();
     setNum("MtkW3RamResult", (uint32_t)r);
-    if (r) { step("W3 fail: RAM download"); return -6; }
+    if (r) {
+        IOLog("WTLWireless: RAM download: result %d (-1 size, -2 init, -3 data, -4 start)\n", r);
+        step("W3 fail: RAM download");
+        return -6;
+    }
 
     bool ready = pollMsec(CONN_ON_MISC, 3, 3, 1500, 10);   // MT_TOP_MISC2_FW_N9_RDY
     setNum("MtkConnOnMisc", rr(CONN_ON_MISC));

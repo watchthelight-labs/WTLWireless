@@ -207,7 +207,8 @@ void Mt7925Model::mcuTx(const uint8_t *m, uint32_t len) {
         switch (cid) {
         case 0x10: {                                   // PATCH_SEM_CONTROL: GET -> 2 (not downloaded, semaphore taken), RELEASE -> 3
             uint32_t op = plen >= 4 ? g32(pl) : 0;
-            if (op == 1) { status = semHeld ? 1 : 2; semHeld = true; }
+            if (op == 1 && g_hw_semget >= 0) status = (uint8_t)g_hw_semget;   // --semget: a fixed answer to every GET
+            else if (op == 1) { status = semHeld ? 1 : 2; semHeld = true; }
             else { status = 3; semHeld = false; }
             break;
         }

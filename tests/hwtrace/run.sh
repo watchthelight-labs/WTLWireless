@@ -85,6 +85,17 @@ grep -v '^SLEEP 3ms$\|^PROP ' "$OUT/trace.aspm.txt" | cmp -s - "$OUT/trace.txt" 
 grep -v '^PROP ' "$OUT/trace.aspmoff.txt" | cmp -s - "$OUT/trace.txt" || { echo "hwtrace: ASPM off changed the MT7925 trace" >&2; exit 1; }
 echo "hwtrace: ASPM on: $n driver-own requests, each followed by 3 ms; ASPM off and no capability: unchanged"
 
+# a failed bring-up step says which one and with what answer, in the kernel log (--log turns the driver's IOLog lines into LOG lines)
+"$B/hwtrace" "$OUT/trace.semheld.txt" --semget 0 --log
+"$B/hwtrace" "$OUT/trace.semgood.txt" --log
+"$B/hwtrace" "$OUT/trace.semdone.txt" --semget 1 --log
+if ! grep -q '^STEP W3 fail: patch download' "$OUT/trace.semheld.txt" || ! grep -q '^LOG WTLWireless: patch download: semaphore get answered 0 ' "$OUT/trace.semheld.txt" \
+   || grep -q '^LOG .*patch download' "$OUT/trace.semgood.txt" "$OUT/trace.semdone.txt" || ! grep -q '^STEP W3 pass' "$OUT/trace.semdone.txt"; then
+  echo "hwtrace: bring-up failure log: a refused patch semaphore is not named, or a good run logs a failure" >&2
+  grep '^STEP W3\|^LOG .*patch' "$OUT/trace.semheld.txt" | head -5 >&2; exit 1
+fi
+echo "hwtrace: patch semaphore refused: the failing step and the answer are logged; a good run and an already downloaded patch log no failure"
+
 # the boot-arg changes nothing for an MT7925
 "$B/hwtrace" "$OUT/trace.7925arg.txt" --bootarg mtk7927=1
 cmp -s "$OUT/trace.txt" "$OUT/trace.7925arg.txt" || { echo "hwtrace: mtk7927=1 changed the MT7925 trace" >&2; exit 1; }

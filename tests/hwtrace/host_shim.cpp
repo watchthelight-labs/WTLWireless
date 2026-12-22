@@ -35,6 +35,20 @@ bool g_hw_old_set = false;
 uint16_t g_hw_chip = 0x7925;
 int g_hw_chipid_raw = -1;
 int g_hw_lnkctl = -1;
+int g_hw_semget = -1;
+bool g_hw_log = false;
+
+void IOLog(const char *fmt, ...) {
+    if (!g_hw_log) return;
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    size_t n = strlen(buf);
+    while (n && buf[n - 1] == '\n') buf[--n] = 0;
+    hw_trace("LOG %s", buf);
+}
 static std::map<std::string, uint32_t> g_bootargs;
 void hw_set_bootarg(const char *kv) {
     const char *eq = strchr(kv, '=');
