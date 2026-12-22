@@ -29,6 +29,8 @@ properties the driver publishes) for debugging. `--pcidev <hex>` makes the fake 
 `run.sh` uses an unlisted one (7000, in no mt76 PCI table) to check that a card without a chip table row gets no register access at all.
 `--checks` runs the unit checks in `checks.inc` on the live core (TX status parsing, EDCA payload, per-link state and so on) and
 writes `CHECK ok` / `CHECK FAIL` lines; `run.sh` fails on any FAIL. Each check that guards a fixed defect has a quiet twin that must change nothing.
+The checks cover, among others, the group key counters (also from the key id in the receive descriptor), the ops table gate (also
+before `start()`), and the channel switch and beacon loss decisions with `mtkcsa=1`.
 `--maxticks <n>` cuts every wait of the scenario (scan, join, country change) to n ticks; `run.sh` runs with 1 and checks that each
 wait that cannot finish is reported as `UNEXPECTED ... did not finish`. `--longline` writes one 700 character line, to check that
 no trace line is cut. `run.sh` also stops a run that lasts more than 120 s (needs `timeout`, or `gtimeout` from Homebrew coreutils)
