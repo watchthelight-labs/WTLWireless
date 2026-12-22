@@ -63,6 +63,21 @@ scripts under `tests/`); the tools that need macOS were not compiled there.
 - `tests/hwtrace --checks` runs unit checks on the live core (also inside the scenario that the fault sweep uses), and
   `tests/run.sh` checks the plist and that the Makefile and `Info.plist` carry the same version. The README covers `MtkW6Csa*`,
   `MtkW2Gkey` and `MtkW6Pass`.
+- Native: Tahoe builds define `getHW_ADDR` (in the source of 0.15.4 and 0.15.5 the Tahoe builds declare it without defining it).
+- Native: the join state is cleared before the core starts the join and put back when the core refuses the join; the candidate
+  list bytes are traced only when candidates are on; a scan result with no measured RSSI (-127) no longer carries the
+  RSSI-valid flag.
+- Bluetooth: a silent FUNC_CTRL after a fresh firmware download now triggers the subsystem reset too, as Linux does for the 7925.
+- Bluetooth: `MtkBtFuncCtrlStatus` is published only when the event carries a status word; `MtkBtFuncCtrlLen` and
+  `MtkBtFuncCtrlFlag` are new. The old `0xffff` was the loader's own marker, not a value from the chip.
+- Bluetooth: log appends are locked; the USB interface is retained; `stop()` waits for the worker in every case, for about five
+  seconds at most in total; the loader refuses to start while the archived `MtkBt.kext` is loaded and sets `MtkBtConflict`.
+- Bluetooth: eight more `13D3` MT7925 ids (3608, 3609, 3613, 3625, 3627, 3628, 3630, 3631) and Quectel `2C7C:7009` are matched,
+  from Linux `btusb`. Nobody has run them here.
+- Docs: the sleep protection write is described as unverified (no matching Linux change found; mt76 names the bit
+  `SLPPROT_EN`), and the poll timeouts, Wi-Fi off in the menu and the trace contents as they behave.
+- Tests: `tests/native` static checks, the `tests/bt` plist id check and a host harness for the Bluetooth loader (builds on
+  Windows and Linux).
 
 ## 0.15.5 (2026-11-26): 5.9 GHz power limits, firmware command status
 
@@ -474,7 +489,7 @@ The kext stops assuming an MT7925. With MtkWlan 0.13.0 it asks the driver (core 
 ### 0.2.2 (2026-10-18)
 
 - Matches MediaTek `0E8D:0717`, the AMD RZ717 card on AM5 desktop boards (first seen on an ASRock X870 Steel Legend WiFi running Tahoe).
-- Sleep protection bypass: bit 1 of register `0x18011100` (`MT_HW_EMI_CTL`) is set through the uhw path before every download pass and again after firmware activation, before FUNC_CTRL. This is the linux-bluetooth patch "Bluetooth: btmtk: Fix MT7925 WMT command timeout due to sleep protection" (2026-05-31) for the `0717` id: on some boards the BT core wakes with the protection active, ignores WMT commands and the first download query gets no event. It is a precaution, since the first `0717` report (ASRock X870) loaded its firmware fine without it. A failed register access is logged (`MtkBtSlpProt`) and the start carries on as 0.2.1 did.
+- Sleep protection bypass: bit 1 of register `0x18011100` (`MT_HW_EMI_CTL`) is set through the uhw path before every download pass and again after firmware activation, before FUNC_CTRL. It follows a linux-bluetooth patch titled "Bluetooth: btmtk: Fix MT7925 WMT command timeout due to sleep protection" (2026-05-31) for the `0717` id: the idea is that on some boards the BT core wakes with the protection active, ignores WMT commands and the first download query gets no event. No such change was found in the Linux `btmtk.c` history (mt76 names the bit `MT_HW_EMI_CTL_SLPPROT_EN`), so the effect is unverified. It is a precaution, since the first `0717` report (ASRock X870) loaded its firmware fine without it. A failed register access is logged (`MtkBtSlpProt`) and the start carries on as 0.2.1 did.
 - `MtkBtVersion` now reports the real version (it said 0.2.0 in 0.2.1).
 
 ### 0.2.1 (2026-10-18)
