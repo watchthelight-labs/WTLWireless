@@ -65,10 +65,12 @@ check that USBToolBox actually attached to the chipset controller (a `UTB Versio
 on Windows can name the controller by an ACPI path macOS never exposes, and then the chipset ports stay at defaults.
 If your MediaTek id isn't in the list above, open an issue with the output and I will add it.
 
-The loader also sets the MT7925 sleep protection bypass that Linux added for the `0E8D:0717` flavour (see the changelog):
-with the protection active the chip takes the WMT download command and never answers. It is written for every card as a
-precaution; the Legion's `0489:E111` and the first `0717` report both loaded their firmware without it, and a card that
-does not answer the register read carries on.
+The loader also writes bit 1 of register `0x18011100` (the sleep protection bit, `MT_HW_EMI_CTL_SLPPROT_EN` in mt76),
+taken from a linux-bluetooth patch for the `0E8D:0717` flavour (see the changelog). The idea is that with the protection
+active the chip takes the WMT download command and never answers. That is unverified: no such change is in the Linux
+`btmtk.c` history we could find, and every captured log reads the bit as already set, so the write has changed nothing so
+far. It is sent for every card as a precaution; the Legion's `0489:E111` and the first `0717` report both loaded their
+firmware without it, and a card that does not answer the register read carries on.
 
 If `MtkBtState` is `ready` and `system_profiler SPBluetoothDataType` still shows the placeholder controller (Chipset
 `BCM_4350C2`, Address NULL), the loader did its job and `bluetoothd` is not adopting the dongle: check the two NVRAM

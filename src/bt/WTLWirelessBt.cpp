@@ -103,7 +103,7 @@ constexpr uint32_t kEpRstInOut = 0x00010001;    // MTK_EP_RST_IN_OUT_OPT
 constexpr uint32_t kUdmaIntStaBt = 0x74000024;  // MTK_UDMA_INT_STA_BT
 constexpr uint32_t kUdmaIntStaBt1 = 0x74000308; // MTK_UDMA_INT_STA_BT1
 constexpr uint32_t kHwEmiCtl = 0x18011100;      // MT_HW_EMI_CTL (mt792x_regs.h): BT core sleep protection
-constexpr uint32_t kSlpProtBypass = 0x00000002;  // bit 1: SLPPROT bypass, the chip answers WMT while it is set
+constexpr uint32_t kSlpProtBypass = 0x00000002;  // bit 1 (SLPPROT_EN in mt76; "bypass" is what the source of this write calls it)
 
 // patch status, as btmtk_usb_hci_wmt_sync maps the PATCH_DWNLD event flag
 enum { PATCH_UNDONE = 0, PATCH_PROGRESS = 1, PATCH_DONE = 2 };
@@ -291,12 +291,14 @@ bool WTLWirelessBt::uhwWrite(uint32_t reg, uint32_t val) {
     return true;
 }
 
-// Sleep protection bypass for the 7925 (linux-bluetooth, 2026-05-31, "Bluetooth: btmtk: Fix MT7925 WMT command
-// timeout due to sleep protection"): with SLPPROT active the BT core ignores WMT commands, so the download query
-// gets no event (seen on the 0e8d:0717 flavour, the AMD RZ717 on desktop boards). Linux reads 0x18011100 through
-// the uhw path, sets bit 1 and writes it back, before the download and again after activation (activation turns
-// the protection back on, so FUNC_CTRL would time out too). Best effort here: a failed access is logged and the
-// start carries on, since the 0489:E111 came up for months without this write.
+// Sleep protection write for the 7925, taken from a linux-bluetooth patch described as "Bluetooth: btmtk: Fix MT7925
+// WMT command timeout due to sleep protection" (2026-05-31): with SLPPROT active the BT core is said to ignore WMT
+// commands, so the download query gets no event (the 0e8d:0717 flavour, the AMD RZ717 on desktop boards). The patch
+// reads 0x18011100 through the uhw path, sets bit 1 and writes it back, before the download and again after
+// activation. UNVERIFIED: no such change is in Linux btmtk.c history through 2026-12, mt76 names bit 1 of this register
+// SLPPROT_EN and sets it (mt7925/pci.c), and every captured log reads it as already set, so the write has changed
+// nothing so far. Best effort: a failed access is logged and the start carries on, since the 0489:E111 came up for
+// months without this write.
 bool WTLWirelessBt::slpProtBypass(const char *when) {
     uint32_t v = 0;
     if (!uhwRead(kHwEmiCtl, &v)) {
@@ -483,7 +485,10 @@ bool WTLWirelessBt::hciAlive() {
 //   CONNV3 |= BIT(5); re-read; CONNV3 = (CONNV3 & 0xFFFF00FF) | BIT(13); EP_RST_OPT = 0x00010001; re-read;
 //   CONNV3 |= BIT(0); UDMA_INT_STA_BT = 0xFF + read back; UDMA_INT_STA_BT1 = 0xFF + read back; msleep(100);
 // then readx_poll_timeout(btmtk_usb_reset_done) every 20 ms for 1 s, and btmtk_usb_id_get(0x70010200).
-// As in Linux, a RST_DONE timeout is only logged; the result is the chip id read (fails on an error or id 0).
+// A RST_DONE timeout is only logged here and the result is the chip id read (fails on an error or id 0). Linux v6.18 did
+// the same, but Linux master (21b50c2484) returns the timeout after the id check, and its caller then resets the USB
+// device, which this loader cannot do. Failing here would also stop the redownload on a board where the bit never sets,
+// and nobody has measured whether one does, so the behaviour stays; the reset budget bounds the loop.
 bool WTLWirelessBt::subsysReset() {
     uint32_t v = 0;
     if (!uhwRead(kResetConnv3, &v))
@@ -510,7 +515,7 @@ bool WTLWirelessBt::subsysReset() {
         IOSleep(20);
     }
     if (!done)
-        fail("subsys reset: RST_DONE timeout");   // Linux: "Reset timeout", carries on
+        fail("subsys reset: RST_DONE timeout");   // Linux: "Reset timeout"; see above
     uint32_t id = 0;
     if (!regRead(kRegChipId, &id) || !id) {
         fail("subsys reset: no chip id afterwards");   // Linux: "Can't get device id, subsys reset fail."
