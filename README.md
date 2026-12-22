@@ -45,9 +45,11 @@ their code, history and open issues are here.
 
 The Bluetooth half of the card is a USB device, and MT7925 cards from different makers carry different USB ids
 for it. The Bluetooth part matches every id the Linux
-`btusb` driver lists for the MT7925 (2026-10): Foxconn `0489:E111 E113 E118 E11E E124 E139 E13A E0FA E10F E110 E116 E14E
-E14F E150 E151`, IMC Networks `13D3:3588 3602 3603 3604`, MediaTek `0E8D:8C38`, plus MediaTek `0E8D:0717`, the AMD RZ717
-card on AM5 desktop boards (ASRock X870 Steel Legend WiFi and others). Tested: `0E8D:8C38` (HP OMEN 16-ap1xxx on MtkBt 0.2.4, reported in [Game-5040/hackintosh-hp-8f06-macos26](https://github.com/Game-5040/hackintosh-hp-8f06-macos26)), `0489:E111` (the Legion 5 15IAX10) and
+`btusb` driver lists for the MT7925 (`btusb_main.c`, 2026-12): Foxconn `0489:E111 E113 E118 E11E E124 E139 E13A E0FA E10F
+E110 E116 E14E E14F E150 E151`, IMC Networks `13D3:3588 3602 3603 3604 3608 3609 3613 3625 3627 3628 3630 3631`, MediaTek
+`0E8D:8C38`, Quectel `2C7C:7009`, plus MediaTek `0E8D:0717`, the AMD RZ717
+card on AM5 desktop boards (ASRock X870 Steel Legend WiFi and others). The ids `13D3:3608` and after, and `2C7C:7009`,
+are matched since the change after 0.15.5 and nobody has run them here. Tested: `0E8D:8C38` (HP OMEN 16-ap1xxx on MtkBt 0.2.4, reported in [Game-5040/hackintosh-hp-8f06-macos26](https://github.com/Game-5040/hackintosh-hp-8f06-macos26)), `0489:E111` (the Legion 5 15IAX10) and
 `0E8D:0717` (ASRock X870 Steel Legend WiFi, macOS 26.7.1, controller On as THIRD_PARTY_DONGLE), `13D3:3602` (ASUS ROG
 Strix B860-G, macOS 26.7.2, [#4](https://github.com/watchthelight-labs/WTLWireless/issues/4)).
 A Dell Latitude 5421 on macOS 15.8.1 (24H32) with MtkBt 0.2.4 also reports `ready` ([#10](https://github.com/watchthelight-labs/WTLWireless/issues/10)). The firmware and the
@@ -57,7 +59,7 @@ loading protocol are the same for all of them. To see what your card reports:
 ioreg -p IOUSB -l -w0 | grep -E '"USB Product Name"|"idVendor"|"idProduct"'
 ```
 
-(ids print in decimal: 1161 = 0x0489, 5075 = 0x13D3, 3725 = 0x0E8D; 0x0717 is 1815). If no MediaTek device shows up,
+(ids print in decimal: 1161 = 0x0489, 5075 = 0x13D3, 3725 = 0x0E8D, 11388 = 0x2C7C; 0x0717 is 1815). If no MediaTek device shows up,
 the USB port it sits on is missing from your USB map, so fix the map before suspecting the loader. On AMD desktop boards
 check that USBToolBox actually attached to the chipset controller (a `UTB Version` property on it in ioreg); a map made
 on Windows can name the controller by an ACPI path macOS never exposes, and then the chipset ports stay at defaults.
