@@ -64,6 +64,11 @@ scripts under `tests/`); the tools that need macOS were not compiled there.
 - `tests/hwtrace --checks` runs unit checks on the live core (also inside the scenario that the fault sweep uses), and
   `tests/run.sh` checks the plist and that the Makefile and `Info.plist` carry the same version. The README covers `MtkW6Csa*`,
   `MtkW2Gkey` and `MtkW6Pass`.
+- The unit checks also run: the group key id taken from the receive descriptor on both receive paths and the seeding of a new
+  key's counters with the Key RSC; the ops table gate before `start()` and after a failed one; the channel switch and
+  beacon loss decisions with `mtkcsa=1` (they ran on no host test before); `stop()` waiting for a running front end fallback
+  (`--bootarg mtkfe=native --stopbusy`); and the user client reading the core pointer once (checked as text, the user client is
+  not part of the harness). The shim hands the `mtkfe` text to the core again when a run names it.
 
 ## 0.15.5 (2026-11-26): 5.9 GHz power limits, firmware command status
 
