@@ -61,6 +61,16 @@ if grep -q '^UNEXPECTED\|^CRASH\|^CHECK FAIL' "$OUT/trace.checks.txt" || ! grep 
 fi
 echo "hwtrace: $(grep '^CHECKS' "$OUT/trace.checks.txt" | sed 's/^CHECKS //; s/ fail 0//; s/^ok /unit checks: /; s/$/ ok/')"
 
+# stop() waits for the front end fallback thread call while it runs (feFallbackBusy). The shim never ends that call, so a stop
+# with the flag set must use the whole wait (600 steps of 100 ms), and a stop without it not a single step more than the plain run.
+"$B/hwtrace" "$OUT/trace.fenative.txt" --checks --bootarg mtkfe=native
+"$B/hwtrace" "$OUT/trace.stopbusy.txt" --checks --bootarg mtkfe=native --stopbusy
+sl() { grep -c '^SLEEP 100ms' "$1" || true; }
+if grep -q '^UNEXPECTED\|^CRASH\|^CHECK FAIL' "$OUT/trace.fenative.txt" "$OUT/trace.stopbusy.txt" || [ "$(( $(sl "$OUT/trace.stopbusy.txt") - $(sl "$OUT/trace.fenative.txt") ))" != 600 ]; then
+  echo "hwtrace: stop() does not wait for a running front end fallback (steps of 100 ms: $(sl "$OUT/trace.stopbusy.txt") with it, $(sl "$OUT/trace.fenative.txt") without)" >&2; exit 1
+fi
+echo "hwtrace: stop() waits for a running front end fallback: 600 steps of 100 ms at most, none when it is idle"
+
 # a card without a chip table row (an ID no row lists) must not be touched at all.
 # 0x7000 is in no MediaTek mt76 PCI ID table (checked against Linux v6.18 and master), so a future row for a real
 # card (7961, 7922, 0608, 0616, 7920) cannot turn this check into a different one.

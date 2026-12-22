@@ -127,6 +127,7 @@ static void checkOps6(Core *) { hw_trace("UNEXPECTED ops6 asked of a core withou
 
 #include "checks.inc"
 
+bool g_stopBusy = false;                // --stopbusy: the front end fallback thread call still runs when stop() is called
 const char *g_hw_phase = "";
 bool g_hw_started = false;
 static void phase(const char *p) { g_hw_phase = p; hw_trace("PHASE %s", p); }
@@ -199,6 +200,7 @@ bool hw_scenario(IOPCIDevice *pci, Core *d) {
         phase("shutdown");
         d->systemWillShutdown(kIOMessageSystemWillRestart);
         phase("stop");
+        if (g_stopBusy) d->feFallbackBusy = true;
         d->stop(pci);
     }
 
@@ -216,6 +218,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--props")) hw_set_props(true);
         else if (!strcmp(argv[i], "--ops6")) g_ops6 = true;
         else if (!strcmp(argv[i], "--checks")) g_checks = true;
+        else if (!strcmp(argv[i], "--stopbusy")) g_stopBusy = true;
         else if (!strcmp(argv[i], "--oldset")) g_hw_old_set = true;
         else if (!strcmp(argv[i], "--log")) g_hw_log = true;
         else if (!strcmp(argv[i], "--semget") && i + 1 < argc) g_hw_semget = atoi(argv[++i]);
@@ -235,7 +238,7 @@ int main(int argc, char **argv) {
     }
     if (sweepFile) return fault_sweep(sweepFile, sweepList, sweepStride, covPath);
     if (!g_tracePath || g_hwf.kind == -2) { fprintf(stderr, "usage: hwtrace <trace.txt> [--cov file] [--props] [--pcidev hex] [--ops6] [--oldset] [--maxticks n] [--longline]\n"
-            "       [--chip 7925|7927] [--chipid hex] [--lnkctl hex] [--semget n] [--log] [--bootarg key=value] [--checks]\n"
+            "       [--chip 7925|7927] [--chipid hex] [--lnkctl hex] [--semget n] [--log] [--bootarg key=value] [--checks] [--stopbusy]\n"
             "       [--fault alloc|wait|drop|err n] [--gone n]   (one fault point or a card that is gone after n accesses)\n"
             "       hwtrace --sweep <accepted.txt> [--list] [--stride n] [--cov file]   (every fault point once, every gone point; see README.md)\n"); return 2; }
     for (int s : { SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE, SIGTRAP }) signal(s, onCrash);

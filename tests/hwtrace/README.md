@@ -30,7 +30,9 @@ properties the driver publishes) for debugging. `--pcidev <hex>` makes the fake 
 `--checks` runs the unit checks in `checks.inc` on the live core (TX status parsing, EDCA payload, per-link state and so on) and
 writes `CHECK ok` / `CHECK FAIL` lines; `run.sh` fails on any FAIL. Each check that guards a fixed defect has a quiet twin that must change nothing.
 The checks cover, among others, the group key counters (also from the key id in the receive descriptor), the ops table gate (also
-before `start()`), and the channel switch and beacon loss decisions with `mtkcsa=1`.
+before `start()`), and the channel switch and beacon loss decisions with `mtkcsa=1`. `--bootarg mtkfe=native` waits for the native front
+end as the real boot does, so that the front end fallback thread call exists; `--stopbusy` then makes `stop()` find that call still running,
+and `run.sh` requires its wait (600 steps of 100 ms, at most) in that run and in no other.
 `--maxticks <n>` cuts every wait of the scenario (scan, join, country change) to n ticks; `run.sh` runs with 1 and checks that each
 wait that cannot finish is reported as `UNEXPECTED ... did not finish`. `--longline` writes one 700 character line, to check that
 no trace line is cut. `run.sh` also stops a run that lasts more than 120 s (needs `timeout`, or `gtimeout` from Homebrew coreutils)
