@@ -96,6 +96,16 @@ if ! grep -q '^STEP W3 fail: patch download' "$OUT/trace.semheld.txt" || ! grep 
 fi
 echo "hwtrace: patch semaphore refused: the failing step and the answer are logged; a good run and an already downloaded patch log no failure"
 
+# quiesce (the restart path): the interrupt mask writes are read back before driver own (mt76 b0d32d743934 flushes the
+# posted write the same way), and it sends the firmware no command: no patch semaphore release, no MCU restart
+q=$(awk '/^PHASE shutdown$/{f=1} /^PHASE stop$/{f=0} f' "$OUT/trace.txt")
+if ! printf '%s\n' "$q" | grep -A1 '^W 0x010188 0x00000000$' | grep -q '^R 0x010188 -> ' || [ "$(printf '%s\n' "$q" | grep -c '^MCU \|^FWDL ')" != 0 ] \
+   || [ "$(printf '%s\n' "$q" | grep -c '^W 0x0e0010 0x00000002$')" != 1 ]; then
+  echo "hwtrace: quiesce: the interrupt mask is not read back, or the firmware gets a command, or driver own is not asked once" >&2
+  printf '%s\n' "$q" | head -8 >&2; exit 1
+fi
+echo "hwtrace: quiesce: interrupt masks read back, no firmware command, one driver-own request"
+
 # the boot-arg changes nothing for an MT7925
 "$B/hwtrace" "$OUT/trace.7925arg.txt" --bootarg mtk7927=1
 cmp -s "$OUT/trace.txt" "$OUT/trace.7925arg.txt" || { echo "hwtrace: mtk7927=1 changed the MT7925 trace" >&2; exit 1; }

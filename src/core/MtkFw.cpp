@@ -580,6 +580,7 @@ void WTLWireless::quiesce(const char *why) {
     if (irqIndex >= 0) pci->disableInterrupt(irqIndex);
     rawWrite(WFDMA0_HOST_INT_ENA, 0);
     rawWrite(PCIE_MAC_INT_ENABLE, 0);
+    (void)rawRead(PCIE_MAC_INT_ENABLE);                           // the read flushes both posted mask writes (mt76 b0d32d743934)
     int drv = drvOwn();
     rawWrite(WFDMA0_GLO_CFG, rawRead(WFDMA0_GLO_CFG) & ~(GLO_TX_DMA_EN | GLO_RX_DMA_EN));
     bool idle = pollMsec(WFDMA0_GLO_CFG, GLO_TX_DMA_BUSY | GLO_RX_DMA_BUSY, 0, 100, 1);
