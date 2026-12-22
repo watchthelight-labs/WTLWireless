@@ -27,6 +27,8 @@ file is picked up without touching the harness (WTLWirelessEth.cpp and MtkUserCl
 fixed bump allocator. No host pointers, no timestamps. `hwtrace <file> --props` adds `PROP` lines (the registry
 properties the driver publishes) for debugging. `--pcidev <hex>` makes the fake card report another PCI device ID;
 `run.sh` uses an unlisted one (7000, in no mt76 PCI table) to check that a card without a chip table row gets no register access at all.
+`--checks` runs the unit checks in `checks.inc` on the live core (TX status parsing, EDCA payload, per-link state and so on) and
+writes `CHECK ok` / `CHECK FAIL` lines; `run.sh` fails on any FAIL. Each check that guards a fixed defect has a quiet twin that must change nothing.
 `--chip 7927` makes the model behave like MT7927 silicon (CBTOP reset, RX rings 6/4/7), `--chipid <hex>` sets the raw CHIPID
 word, `--lnkctl <hex>` gives the card a PCIe capability with that Link Control, `--bootarg k=v` sets a boot-arg.
 `run.sh` checks that MT7927 without `mtk7927=1` is report only with zero register writes, that the opt-in run matches

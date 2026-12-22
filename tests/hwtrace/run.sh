@@ -44,6 +44,13 @@ if grep -q '^UNEXPECTED' "$OUT/trace.ops6.txt" || [ "$(grep -c '^OPS6 ' "$OUT/tr
 fi
 grep '^OPS6 ' "$OUT/trace.ops6.txt" | sed 's/^/hwtrace: /'
 
+# unit checks on the live core: TX status parsing and the other defects fixed with a test (tests/hwtrace/checks.inc)
+"$B/hwtrace" "$OUT/trace.checks.txt" --checks
+if grep -q '^UNEXPECTED\|^CRASH\|^CHECK FAIL' "$OUT/trace.checks.txt" || ! grep -q '^CHECKS ok [1-9][0-9]* fail 0$' "$OUT/trace.checks.txt"; then
+  echo "hwtrace: unit checks failed" >&2; grep '^UNEXPECTED\|^CRASH\|^CHECK FAIL\|^CHECKS' "$OUT/trace.checks.txt" >&2; exit 1
+fi
+echo "hwtrace: $(grep '^CHECKS' "$OUT/trace.checks.txt" | sed 's/^CHECKS //; s/ fail 0//; s/^ok /unit checks: /; s/$/ ok/')"
+
 # a card without a chip table row (an ID no row lists) must not be touched at all.
 # 0x7000 is in no MediaTek mt76 PCI ID table (checked against Linux v6.18 and master), so a future row for a real
 # card (7961, 7922, 0608, 0616, 7920) cannot turn this check into a different one.

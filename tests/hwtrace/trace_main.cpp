@@ -1,7 +1,7 @@
 // <wtl> project: wtlwireless | file: tests/hwtrace/trace_main.cpp | author: watchthelight </wtl>
 // Drives the real WTLWireless code against the fake MT7925 and writes the hardware trace.
 // usage: hwtrace <trace.txt> [--cov <functions.txt>] [--props] [--pcidev hex] [--ops6] [--oldset]
-//        [--chip 7925|7927] [--chipid hex] [--lnkctl hex] [--bootarg key=value]
+//        [--chip 7925|7927] [--chipid hex] [--lnkctl hex] [--bootarg key=value] [--checks]
 
 #include "model.h"
 #include <hw_shim.h>
@@ -122,12 +122,15 @@ static void checkOps6(Core *d) {
 static void checkOps6(Core *) { hw_trace("UNEXPECTED ops6 asked of a core without it"); }
 #endif
 
+#include "checks.inc"
+
 int main(int argc, char **argv) {
     const char *covPath = nullptr;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--cov") && i + 1 < argc) covPath = argv[++i];
         else if (!strcmp(argv[i], "--props")) hw_set_props(true);
         else if (!strcmp(argv[i], "--ops6")) g_ops6 = true;
+        else if (!strcmp(argv[i], "--checks")) g_checks = true;
         else if (!strcmp(argv[i], "--oldset")) g_hw_old_set = true;
         else if (!strcmp(argv[i], "--chip") && i + 1 < argc) g_hw_chip = (uint16_t)strtoul(argv[++i], nullptr, 16);
         else if (!strcmp(argv[i], "--chipid") && i + 1 < argc) g_hw_chipid_raw = (int)strtoul(argv[++i], nullptr, 16);
@@ -167,11 +170,13 @@ int main(int argc, char **argv) {
         tickUntil(d, 3000, [&] { return d->joinState == 5 || (d->joinState == 0 && d->joinFailures); });
         tickUntil(d, 50, [] { return false; });
         if (g_ops6) checkOps6(d);
+        if (g_checks) checksLinked(d);
 
         // 4. leave: deauth, STA_REC remove, BSS_INFO off
         hw_trace("PHASE disconnect");
         d->coreDisconnect();
         tickUntil(d, 20, [] { return false; });
+        if (g_checks) checksLeft(d);
 
         // 5. a new country: channel domain, CLC and per-rate power again
         hw_trace("PHASE country");
@@ -204,6 +209,7 @@ int main(int argc, char **argv) {
     hw_trace("PHASE stop");
     d->stop(pci);
 
+    if (g_checks) hw_trace("CHECKS ok %d fail %d", g_checkOk, g_checkBad);
     hw_trace("RESULT up %d join_state %u joins %u scans %u links %u", up, d->joinState, d->joins, d->scans, d->joinedOnce);
     writeTrace();
     if (covPath) writeCoverage(covPath);
