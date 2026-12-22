@@ -134,3 +134,27 @@ if missing or not opts:
     sys.exit(1)
 PY
 
+# The shims take the DMA address width and the physical mask but do not look at them, so the request is checked in the source:
+# a 32 bit address space and a physical mask below 4 GB (the card has 32 bit DMA addressing). Checked here and, with changed copies, below.
+dma_check() {
+    python3 -I - "$1" <<'PY'
+import re, sys
+t = re.sub(r'\s+', ' ', open(sys.argv[1], encoding='utf-8').read())
+w = re.findall(r'IODMACommand::withSpecification\(\s*[^,]+,\s*(\d+)\s*,', t)
+m = re.findall(r'inTaskWithPhysicalMask\([^;]*?,\s*(0[xX][0-9a-fA-F]+)(?:ULL|UL|ull)?\s*\)', t)
+ok = bool(w and m) and all(int(x) == 32 for x in w) and all(int(x, 16) < (1 << 32) for x in m)
+sys.exit(0 if ok else 1)
+PY
+}
+DMA=""
+for f in "$MAIN/src/core/MtkDma.cpp" "$MAIN/src/MtkDma.cpp" "$MAIN/MtkDma.cpp"; do [ -f "$f" ] && { DMA="$f"; break; }; done
+[ -n "$DMA" ] || { echo "hwtrace: MtkDma.cpp not found" >&2; exit 1; }
+dma_check "$DMA" || { echo "hwtrace: the driver no longer asks for 32 bit DMA ($DMA)" >&2; exit 1; }
+sed 's/withSpecification(kIODMACommandOutputHost64, 32,/withSpecification(kIODMACommandOutputHost64, 64,/' "$DMA" > "$OUT/MtkDma.64bit.cpp"
+sed 's/0x00000000FFFFF000ULL/0xFFFFFFFFFFFFF000ULL/' "$DMA" > "$OUT/MtkDma.nomask.cpp"
+{ cat "$DMA"; echo '// extra: IODMACommand::withSpecification(kIODMACommandOutputHost64, 64, 0, 0);'; } > "$OUT/MtkDma.second.cpp"
+for c in 64bit nomask second; do
+  if cmp -s "$DMA" "$OUT/MtkDma.$c.cpp"; then echo "hwtrace: the DMA check test case $c changed nothing" >&2; exit 1; fi
+  if dma_check "$OUT/MtkDma.$c.cpp"; then echo "hwtrace: the DMA width check did not see the $c change" >&2; exit 1; fi
+done
+echo "hwtrace: DMA request checked in the source: 32 bit address space, physical mask below 4 GB"

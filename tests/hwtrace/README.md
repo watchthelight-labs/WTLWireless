@@ -55,6 +55,8 @@ disconnect, a country change (non-FCC domain, CLC, SKU), the fixed register wind
 WPA2 (key code, 4-way handshake, `staKey`), data TX/RX and block ack (needs mbufs and a front end), the Ethernet and
 native front ends and the user client (IOKit networking, not compiled), interrupt delivery, FLR, TX-free tokens,
 timing and the real tick rate. Registry properties are not part of the default trace.
+The DMA mapper is not modelled: the shims ignore the address width and the physical mask the driver asks for. `run.sh` checks
+the two numbers in `MtkDma.cpp` instead (32 bit address space, physical mask below 4 GB), as text in the source.
 
 ## Where the model guesses
 
