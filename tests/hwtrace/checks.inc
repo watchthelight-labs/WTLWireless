@@ -155,7 +155,23 @@ static void checksJoinFrames(Core *d) {
     d->mgmtLen = 0;
 }
 
+// txMgmt returns false only when it queued nothing
+static void checksTxMgmt(Core *d) {
+    uint8_t f[26] = {0xc0};
+    uint32_t head0 = d->txData.head;
+    check(d->txMgmt(f, 26, 12) && d->txData.head != head0, "txmgmt: a frame the engine takes is queued and reported");   // quiet twin
+    uint32_t glo = g_model->regs[0xd4208];
+    g_model->regs[0xd4208] = glo & ~1u;          // TX DMA off: the descriptor waits in the ring
+    head0 = d->txData.head;
+    bool rc = d->txMgmt(f, 26, 12);
+    check(d->txData.head != head0 && rc, "txmgmt: a frame that is queued but not yet fetched is still reported as sent");
+    g_model->regs[0xd4208] = glo;
+    d->txMgmt(f, 26, 12);                        // the engine catches up
+    check(!d->txMgmt(f, 10, 12), "txmgmt: a frame that is too short is not queued");
+}
+
 static void checksLinked(Core *d) {
+    checksTxMgmt(d);
     checksJoinFrames(d);
     checksW6Pass(d);
     for (int i = 0; i < 4; i++) d->txBaRequest();            // four unanswered ADDBA requests on this link

@@ -133,7 +133,7 @@ bool WTLWireless::txMgmt(const uint8_t *frame, uint32_t len, uint8_t subtype, ui
         if ((rawRead(txData.regs + 12) & 0xffff) == txData.head) return true;
         IODelay(100);
     }
-    return false;
+    return true;                                // queued: the engine just has not fetched it within 200 ms; the caller must not send it again
 }
 
 // mt7925_mac_tx_free: release the tokens (slot indexes) listed in a TXRX_NOTIFY packet
