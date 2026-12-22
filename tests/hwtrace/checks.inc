@@ -223,7 +223,27 @@ static void checksBar(Core *d) {
     check(d->rxBad == bad0 + 1, "bar: a short data frame is still counted bad");
 }
 
+// a QoS data frame cut off after its 24 byte header has no QoS control to read
+static void checksQosCut(Core *d) {
+    uint8_t p[32 + 40] = {};
+    p[32] = 0x88;                                 // data, QoS
+    p[33] = 0x02;                                 // FromDS
+    memcpy(p + 32 + 4, d->mac, 6);
+    memcpy(p + 32 + 10, d->tgtBssid, 6);
+    p[32 + 24] = 0x80;                            // stale bytes behind the frame: the A-MSDU bit
+    *(uint32_t *)p = 32 + 24;
+    d->rxCtrl |= 1u << 30;
+    uint32_t am0 = d->rxAmsdu, bad0 = d->rxBad;
+    d->rxFrame(p, 32 + 24);
+    check(d->rxAmsdu == am0 && d->rxBad == bad0 + 1, "rx: a QoS frame cut after the header is bad, its stale byte is not read");
+    p[32 + 24] = 0x80;                            // the same byte inside a complete frame is an A-MSDU (quiet twin)
+    *(uint32_t *)p = 32 + 26 + 8;
+    d->rxFrame(p, 32 + 26 + 8);
+    check(d->rxAmsdu == am0 + 1, "rx: the A-MSDU bit of a complete QoS frame is still seen");
+}
+
 static void checksLinked(Core *d) {
+    checksQosCut(d);
     checksBar(d);
     checksOpsGate(d);
     checksRxPoll(d);

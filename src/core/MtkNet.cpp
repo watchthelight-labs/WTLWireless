@@ -262,6 +262,7 @@ void WTLWireless::rxFrame(const uint8_t *p, uint32_t len) {
     uint32_t h = 24;
     if (sub & 8) {
         h += 2;                                                       // QoS control
+        if (flen < h) { rxBad++; return; }                            // the QoS byte is not in the frame
         if (f[24] & 0x80) { rxAmsdu++; return; }                      // A-MSDU (not advertised beyond 3839, dropped)
         if (f[1] & 0x80) h += 4;                                      // HT control (Order)
     }
