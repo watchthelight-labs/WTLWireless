@@ -39,7 +39,7 @@ for s in $SRCS; do
     esac
     pids+=($!)
 done
-for h in model.cpp host_shim.cpp trace_main.cpp; do
+for h in model.cpp host_shim.cpp trace_main.cpp fault.cpp; do
     o="$B/obj/hw_$h.o"; objs+=("$o")
     clang++ $CXXF -c "$HW/$h" -o "$o" &
     pids+=($!)

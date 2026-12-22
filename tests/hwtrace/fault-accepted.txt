@@ -1,0 +1,35 @@
+# <wtl> project: wtlwireless | file: tests/hwtrace/fault-accepted.txt | author: watchthelight </wtl>
+# Outcomes of the fault sweep that are accepted, each with its reason. One entry per line:
+#   kind | pattern | outcomes | reason
+# kind is alloc, wait, drop, err or gone. pattern is a shell glob over "<what failed> @<phase> => <what the run showed>"
+# (hwtrace --sweep ... --list shows the first part, HWTRACE_FAULT_VERBOSE=1 shows all of it). outcomes is a comma
+# separated list: UP_SILENT (the driver went on and nothing differs from the clean run, not even a property or a log line),
+# CRASH, HANG, RUNAWAY or a leak flag. An entry nothing uses any more fails the run, so the list cannot go stale.
+# A case that is not here, and is not stopped, recovered or noticed, fails the run.
+#
+# Replies the driver does not read. uniCmd (src/core/MtkScan.cpp) reads the status word only for commands 0x01, 0x02, 0x03,
+# 0x05 and 0x06, as the comment there says mt7925_mcu_parse_response does; every other UNI command is "done" once a reply
+# with its sequence number arrives. The reply layout of those commands has not been seen on a card, so the model's refusal
+# (status 1) cannot be told from a success. What it would take to notice: a capture of a real refusal.
+err | uni cid 0x2c tag * | UP_SILENT | SET_POWER_LIMIT: the status is not read, so the per-band "failed" counter in MtkPower.cpp never counts a refusal. Needs a real refusal to see the reply layout.
+err | uni cid 0x2d tag * | UP_SILENT | EFUSE_CTRL set (MtkW4Eeprom records the return code, which is 0 for any reply): status not read, see the note above.
+err | uni cid 0x15 tag * | UP_SILENT | SET_DOMAIN_INFO: the country code is applied and its return code is 0 for any reply, status not read.
+err | uni cid 0x16 tag * | UP_SILENT | SCAN_REQ: the scan is judged by the scan-done event and the scan timeout, not by the status of the request.
+err | uni cid 0x08 tag * | UP_SILENT | BAND_CONFIG (RTS threshold): status not read, a refused setting leaves the firmware default.
+err | uni cid 0x04 tag * | UP_SILENT | EDCA update: status not read, a refused value leaves the firmware default.
+err | uni cid 0x27 tag * | UP_SILENT | ROC: the join waits for the ROC grant event, and "no ROC grant" is reported when it does not come (see the drop cases); the status of the request is not read.
+# The same for the older command format: mcuWait (MtkFw.cpp) returns the status only for PATCH_SEM_CONTROL and
+# PATCH_FINISH_REQ. The model does not tie "N9 ready" to FW_START_REQ, so the wait after it succeeds here; on a card a
+# refused FW_START_REQ ends in the N9-ready wait, which has its own wait case above.
+err | legacy cid 0x01 @* | UP_SILENT | TARGET_ADDRESS_LEN_REQ (download setup of one region): status not read.
+err | legacy cid 0x05 @* | UP_SILENT | PATCH_START_REQ (download setup of the patch region): status not read; PATCH_FINISH_REQ at the end is checked and has its own case.
+err | legacy cid 0x02 @* | UP_SILENT | FW_START_REQ: status not read, see the note above.
+# Ownership handshakes: fwOwn and drvOwn retry MT792x_DRV_OWN_RETRY_COUNT times. One failed poll is absorbed by the next try.
+# Start publishes the try count, reload and shutdown do not.
+wait | ownership handshake to firmware @reload* | UP_SILENT | the second try succeeds and reload does not publish the try count.
+wait | ownership handshake to driver @reload* | UP_SILENT | the second try succeeds and reload does not publish the try count.
+wait | ownership handshake to driver @shutdown* | UP_SILENT | the second try succeeds and shutdown has nothing to publish.
+# Open defect, reported with a reproducer (hwtrace out.txt --gone 40). ringReset takes the ring index back from the card
+# (rawRead of dma_idx), and a card that has dropped off the bus reads 0xffff there. rxArm then writes descriptor 0xffff of a
+# ring that has a few hundred. These entries come out when ringReset stops trusting the register.
+gone | * => in WTLWireless::rxArm < WTLWireless::ringReset < * | CRASH,crash | OPEN DEFECT: r.head = r.tail = (uint16_t)rawRead(r.regs + 12) is 0xffff when the card is gone, and rxArm writes descriptors at that index; it is a write far outside the ring, the guard page of the harness turns it into SIGSEGV.
