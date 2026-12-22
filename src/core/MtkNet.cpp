@@ -201,8 +201,9 @@ void WTLWireless::rxFrame(const uint8_t *p, uint32_t len) {
 
     uint16_t fc = le16(f);
     uint8_t type = (fc >> 2) & 3, sub = (fc >> 4) & 0xf;
-    if (flen < 24) { rxBad++; return; }
+    if (type != 1 && flen < 24) { rxBad++; return; }                  // control frames are shorter: a BlockAckReq has 20 bytes
     if (type == 1) {                                                  // control: BlockAckReq from the AP
+        if (flen < 20) { rxBad++; return; }
         if (sub == 8 && !memcmp(f + 4, mac, 6) && !memcmp(f + 10, tgtBssid, 6)) rxBar(f, flen);
         else if (rxDropOn) mtk_rxdrop_note(&rxDrop, MTK_RXDROP_CTRL_OTHER, f, flen);
         return;

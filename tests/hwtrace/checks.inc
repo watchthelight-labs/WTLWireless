@@ -196,7 +196,35 @@ static void checksOpsGate(Core *d) {
     d->coreReady = true;
 }
 
+// a BlockAckReq has 20 bytes (24 when the length counts the FCS): both reach the reorder code
+static void checksBar(Core *d) {
+    auto bar = [&](uint32_t flen, const uint8_t *ra) {
+        uint8_t p[32 + 24] = {};
+        *(uint32_t *)p = 32 + flen;                   // RXD0 total length
+        d->rxCtrl |= 1u << 30;                   // LAST_SEC0
+        p[32] = 0x84;                            // control, BlockAckReq
+        memcpy(p + 32 + 4, ra, 6);
+        memcpy(p + 32 + 10, d->tgtBssid, 6);
+        d->rxFrame(p, 32 + flen);
+    };
+    uint32_t b0 = d->barRx, bad0 = d->rxBad;
+    bar(20, d->mac);
+    check(d->barRx == b0 + 1 && d->rxBad == bad0, "bar: a 20 byte BlockAckReq reaches the reorder code");
+    bar(24, d->mac);
+    check(d->barRx == b0 + 2, "bar: a 24 byte BlockAckReq reaches it as well");                      // quiet twin
+    uint8_t other[6] = {2, 3, 4, 5, 6, 7};
+    bar(20, other);
+    check(d->barRx == b0 + 2, "bar: a BlockAckReq for another station is not ours");
+    uint8_t s[32 + 16] = {};
+    *(uint32_t *)s = 32 + 16;
+    s[32] = 0x08;                                 // a data frame of 16 bytes is still bad
+    bad0 = d->rxBad;
+    d->rxFrame(s, 32 + 16);
+    check(d->rxBad == bad0 + 1, "bar: a short data frame is still counted bad");
+}
+
 static void checksLinked(Core *d) {
+    checksBar(d);
     checksOpsGate(d);
     checksRxPoll(d);
     checksTxMgmt(d);
