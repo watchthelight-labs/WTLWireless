@@ -103,10 +103,36 @@ def symbol_tests(out):
     check('forbidden-symbols.txt' in mk and 'forbidden-symbols.txt' in sh, 'Makefile and build.sh use the same pattern file')
 
 
+def unwired(scripts, makefile, workflow, readme):
+    """the test scripts that make test, the CI workflow or the README do not name"""
+    bad = []
+    for s in scripts:
+        cmd = 'bash ' + s
+        for name, text in (('Makefile', makefile), ('workflow', workflow), ('README', readme)):
+            if cmd not in text:
+                bad.append(s + ' not in ' + name)
+    return bad
+
+
+def wiring_tests():
+    scripts = sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / 'tests').glob('*/run.sh'))
+    scripts.append('tests/run.sh')
+    mk = (ROOT / 'Makefile').read_text(encoding='utf-8')
+    wf = (ROOT / '.github' / 'workflows' / 'tests.yml').read_text(encoding='utf-8')
+    rd = (ROOT / 'README.md').read_text(encoding='utf-8')
+    check(len(scripts) >= 5, 'test wiring: found the test scripts (%d)' % len(scripts))
+    check(unwired(scripts, mk, wf, rd) == [], 'test wiring: make test, the workflow and the README name every tests/*/run.sh: %s' % unwired(scripts, mk, wf, rd))
+    # the check itself: a script that one of the three leaves out is reported, and a full set is quiet
+    check(unwired(['tests/x/run.sh'], 'bash tests/x/run.sh', 'bash tests/x/run.sh', 'bash tests/x/run.sh') == [], 'test wiring: a script in all three places is quiet')
+    check(unwired(['tests/x/run.sh'], 'bash tests/x/run.sh', 'bash tests/y/run.sh', 'bash tests/x/run.sh') == ['tests/x/run.sh not in workflow'],
+          'test wiring: a script missing from the workflow is reported')
+
+
 def main():
     out = Path(sys.argv[1])
     firmware_tests(out)
     symbol_tests(out)
+    wiring_tests()
     print('%d checks failed' % len(fails) if fails else 'tools tests: all checks passed')
     return 1 if fails else 0
 
