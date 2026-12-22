@@ -15,10 +15,13 @@ Command line control for the Wi-Fi core through its IOUserClient (`src/core/MtkU
 | `mtkwifi forget <ssid>` | yes | remove a saved network |
 | `mtkwifi networks` | yes | saved SSIDs (no secrets printed) |
 | `mtkwifi autojoin [--wait SECONDS]` | yes | wait for the driver, scan, join the first saved network in range |
+| `mtkwifi pmk <ssid>` | no | asks for the passphrase and prints an `MtkAutoNetworks` entry (ssid and PMK) for the core's Info.plist |
+
+Network names print as UTF-8 in the text output and in `--json`; control characters and bytes that are not valid UTF-8 show as `?` in the text output and as `\ufffd` or `\u00XX` in JSON. `status` also shows the receive replay counters (`rx_pn_replays`, `rx_no_pn`).
 
 ## Where the secrets live
 
-`/Library/Application Support/legion/mtkwifi/networks.plist`, root:wheel, mode 0600, directory 0700. It holds the SSID and the PMK (PBKDF2-SHA1 of the passphrase and SSID, computed by the same `MtkCrypto.c` the kext uses), never the passphrase. The passphrase is typed at a terminal prompt (`readpassphrase`, TTY required), never given on the command line or stored.
+`/Library/Application Support/legion/mtkwifi/networks.plist`, root:wheel, mode 0600, directory 0700. `mtkwifi` refuses to read it if it is not owned by root or has any group or other permission bits. It holds the SSID and the PMK (PBKDF2-SHA1 of the passphrase and SSID, computed by the same `MtkCrypto.c` the kext uses), never the passphrase. The passphrase is typed at a terminal prompt (`readpassphrase`, TTY required), never given on the command line or stored.
 
 ## Install
 

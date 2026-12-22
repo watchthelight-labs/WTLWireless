@@ -1,0 +1,32 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Tool versions
+        run: |
+          clang --version
+          clang++ --version
+          python3 --version
+      - name: WPA2 code
+        run: bash tests/run.sh
+      - name: Native front end
+        run: bash tests/native/run.sh
+      - name: Hardware trace harness
+        run: bash tests/hwtrace/run.sh
+      - name: Helper tools
+        run: bash tests/tools/run.sh
+      - name: Report redaction
+        run: bash tests/report/run.sh

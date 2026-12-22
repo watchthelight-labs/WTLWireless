@@ -67,7 +67,7 @@ link() {
   otool -hv "$c/MacOS/$name" | grep -q KEXTBUNDLE || { echo "FAIL: $name is not MH_KEXT_BUNDLE"; exit 1; }
   nm "$c/MacOS/$name" | grep -q ' _kmod_info$' || { echo "FAIL: $name has no kmod_info"; exit 1; }
   nm -u "$c/MacOS/$name" | sort > "out/undefined-$part.txt"
-  if grep -E '^_{2,3}(cxa_|Unwind|gxx_)|^__ZTV.*__cxxabiv|^__Znw|^__Zdl' "out/undefined-$part.txt"; then
+  if grep -E -f tools/forbidden-symbols.txt "out/undefined-$part.txt"; then
     echo "FAIL: $name needs C++ runtime symbols the kernel does not export"; exit 1
   fi
   echo "$name: $(wc -l < "out/undefined-$part.txt" | tr -d ' ') undefined symbols (out/undefined-$part.txt)"

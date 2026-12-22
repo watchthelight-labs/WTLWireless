@@ -15,6 +15,7 @@ class Mt7925Model {
 public:
     uint32_t read(uint32_t off);
     void write(uint32_t off, uint32_t val);
+    bool dmaEnabled();                  // GLO_CFG TX or RX DMA enable bit set
     // AP side: the harness asks for the join target, the model answers frames the driver sends
     uint32_t events = 0;
     // the payload of the last UNI command of each id the driver sent, for the --checks run
@@ -31,6 +32,7 @@ private:
     bool n9Ready = false, n9Pending = false;
     bool semHeld = false;
     uint32_t fwdlOff = 0;
+    char what[48] = "";                 // the command being answered, for the labels of fault points
 
     uint64_t key(uint32_t off) const;
     uint32_t chipAddr(uint32_t off, bool *mapped) const;

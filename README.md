@@ -374,12 +374,17 @@ The report, for any card:
 2. Run `bash tools/mtk-report.sh` (no sudo). It writes `~/Desktop/mtk-report-<date>.tar.gz` with: the PCI ids of the
    MediaTek device, loaded kexts, every `ioreg` property of the driver and the Wi-Fi menu part, interfaces and
    routes, `mtkwifi status --json` and `mtkwifi list`, the Wi-Fi system profile, the kernel log lines of the driver and
-   the IO80211 family, the Wi-Fi daemons' log, and the last three kernel panic reports if any. MAC addresses and SSIDs
-   are replaced by placeholders (`--no-redact` keeps them; `--minutes N` widens the log window, default 30). Nothing in
-   it is a key or passphrase.
+   the IO80211 family, the Wi-Fi daemons' log, and the names and dates of the newest kernel panic reports (not their
+   text). Before anything is packed, `tools/mtk-redact.py` replaces MAC addresses (every spelling), network names (the
+   ones in `mtkwifi list`, the driver's properties, the Wi-Fi profile and your saved and preferred networks), your host
+   and user name, the serial number and the UUIDs by placeholders; the same value gets the same placeholder. Twelve hex digits in a property that is not named mac, addr, bssid or
+   ether are kept unless the same MAC appears in another spelling, because they are mostly hashes. It needs
+   python3 (3.9 or newer; macOS gets it with the command line tools). If it is missing or fails, no archive is made and
+   the script stops with an error. `--no-redact` keeps everything; `--minutes N` widens the log window, default 30.
+   Nothing in it is a key or passphrase.
 3. Open an issue at github.com/watchthelight-labs/WTLWireless/issues with the archive attached and three lines: the card
    (PCI ids), the macOS build (`sw_vers`), and what happened (did the kext load, did `mtkwifi list` show networks, did a
-   join get a lease). If the machine panicked, say what was on screen; the report includes the panic file.
+   join get a lease). If the machine panicked, say what was on screen; the report lists the panic files by name only.
 
 What the properties mean is in `docs/HOW-IT-WORKS.md`. The usual first failures on a new card are `MtkFwState` (firmware
 not found or rejected: the file names in `tools/gen_firmware.py` are for the MT7925) and `MtkW2Cmd` timeouts
@@ -393,7 +398,9 @@ On macOS, with the Xcode Command Line Tools:
 ./build.sh                    # out/WTLWireless.kext with both plugins inside; prints the three sha256
 bash tests/run.sh             # host tests for the WPA2 code
 bash tests/native/run.sh      # channel encoding test of the Wi-Fi menu part
-tests/hwtrace/run.sh          # runs the bring-up against a fake MT7925 and records what the driver does to it
+bash tests/hwtrace/run.sh     # runs the bring-up against a fake MT7925 and records what the driver does to it
+bash tests/tools/run.sh       # firmware pins, the symbol check pattern, UTF-8 names of mtkwifi
+bash tests/report/run.sh      # mtk-report.sh against a fake Mac: nothing private may reach the archive
 tools/bundle/make-bundle.sh   # the release zip from out/
 ```
 
@@ -459,6 +466,7 @@ The long version, with the threading rules, why RX is polled and the warm-reboot
 | `tools/kcabi/` | dumps a build's kernel ABI and generates the headers |
 | `tools/bundle/`, `tools/recovery/` | the release zip and its Recovery folder |
 | `tests/` | host tests and the Python oracle for the WPA2 code; `tests/native/` for the channel encoding |
+| `tests/tools/`, `tests/report/` | host tests for the helper scripts and for the redaction of the report archive |
 | `tests/hwtrace/` | host harness: the real driver sources against a fake MT7925; `compare.sh <tag>` shows whether a change alters any register access or firmware command |
 
 ## Credits
