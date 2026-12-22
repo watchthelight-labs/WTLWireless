@@ -182,7 +182,22 @@ static void checksRxPoll(Core *d) {
     dsc[1] = keep;
 }
 
+// a core whose bring-up failed offers no ops table
+static void checksOpsGate(Core *d) {
+    const mtk_core_ops_v6 *ops = nullptr;
+    void *ctx = nullptr;
+    const OSSymbol *sym = OSSymbol::withCString(MTK_CORE_OPS_V6);
+    check(d->coreReady && d->callPlatformFunction(sym, false, &ops, &ctx, nullptr, nullptr) == kIOReturnSuccess && ops && ctx == d,
+          "ops: a core that came up gives out its table");                                        // quiet twin
+    d->coreReady = false;
+    ops = nullptr;
+    check(d->callPlatformFunction(sym, false, &ops, &ctx, nullptr, nullptr) == kIOReturnNotReady && !ops,
+          "ops: a core whose bring-up failed gives out no table");
+    d->coreReady = true;
+}
+
 static void checksLinked(Core *d) {
+    checksOpsGate(d);
     checksRxPoll(d);
     checksTxMgmt(d);
     checksJoinFrames(d);

@@ -466,6 +466,7 @@ int WTLWireless::bringUp() {
     setProperty("MtkMilestone", "W6");
     // 0.9.0: station ready, then the front end (link down) and the tick; the connection manager scans and joins
     if (hwInit() == 0) {
+        coreReady = true;                       // front ends may take the ops table from here on
         scanWanted = true;
         netStage();
     }

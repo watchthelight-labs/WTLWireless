@@ -925,6 +925,12 @@ const mtk_core_ops_v6 WTLWireless::kOpsV6 = {
 
 IOReturn WTLWireless::callPlatformFunction(const OSSymbol *functionName, bool waitForFunction, void *param1, void *param2,
                                        void *param3, void *param4) {
+    // a card whose bring-up failed stays attached so its state can be read, but offers no ops table to a front end
+    if (!coreReady && functionName &&
+        (functionName->isEqualTo(MTK_CORE_OPS_V1) || functionName->isEqualTo(MTK_CORE_OPS_V2) ||
+         functionName->isEqualTo(MTK_CORE_OPS_V3) || functionName->isEqualTo(MTK_CORE_OPS_V4) ||
+         functionName->isEqualTo(MTK_CORE_OPS_V5) || functionName->isEqualTo(MTK_CORE_OPS_V6)))
+        return kIOReturnNotReady;
     if (functionName && functionName->isEqualTo(MTK_CORE_OPS_V6)) {
         if (!param1 || !param2) return kIOReturnBadArgument;
         *(const mtk_core_ops_v6 **)param1 = &kOpsV6;
