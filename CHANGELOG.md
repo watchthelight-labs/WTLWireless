@@ -11,7 +11,7 @@ scripts under `tests/`); the tools that need macOS were not compiled there.
 - `tests/hwtrace` reports waits that do not finish, keeps long trace lines whole, stops a hung run after 120 s, and checks
   every 32-bit DMA request in the source. Its usage line lists all options. `selftest.sh` runs with GNU sed.
 - `tests/hwtrace` can fail every allocation, wait and firmware reply of the bring-up once (1134 places, one run each), and
-  can take the card off the bus from every register access on (2218 points). A run passes when the driver stops and says so,
+  can take the card off the bus from every register access on (2217 points). A run passes when the driver stops and says so,
   recovers, or leaves a trace; a crash, a hang, a leaked object or DMA block and DMA left enabled after `stop()` fail it.
   Cases that are accepted are in `tests/hwtrace/fault-accepted.txt`, each with its reason. `run.sh` runs the sweep (about 90 s).
 - The sweep found one defect, not fixed on this branch: when the card is gone during `hwStart` or `reload`, `ringReset` takes
