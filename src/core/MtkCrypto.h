@@ -24,7 +24,7 @@
 //   INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 //   OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
 //   IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-// Changes here: C instead of C++, mtk_ prefix, AES encryption and key wrap added (for the tests), the
+// Changes here: C instead of C++, mtk_ prefix, AES encryption and key wrap added (the unwrap is used for the handshake keys, the encryption by the tests), the
 // constant-time compare and the zeroise helper added, the PRF takes its buffers from the caller's stack size.
 
 #ifndef MTK_CRYPTO_H

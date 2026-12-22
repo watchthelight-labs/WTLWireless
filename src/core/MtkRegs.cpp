@@ -48,7 +48,8 @@ uint32_t WTLWireless::mapL1(uint32_t addr) {
 
 uint32_t WTLWireless::mapL2(uint32_t addr) {
     uint32_t base = MT_HIF_REMAP_BASE_L2 >> 16;
-    backupL2 = rawRead(MT_HIF_REMAP_L1);
+    backupL2 = rawRead(MT_HIF_REMAP_L1);          // sic: L1, as in mt76 mt7925/pci.c; remapRestore then writes it to L2. Harmless, because
+                                                  // every remapped access sets both registers again. Keep it as it is.
     rawRmw(MT_HIF_REMAP_L1, MT_HIF_REMAP_L1_MASK, base << 16);
     rawWrite(MT_HIF_REMAP_L2, addr);
     rawRead(MT_HIF_REMAP_L1); // read to push the write

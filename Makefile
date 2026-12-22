@@ -18,7 +18,7 @@ RES    := $(shell clang -print-resource-dir)/include
 SRCS := src/core/WTLWireless.cpp src/core/MtkChip.cpp src/core/MtkRegs.cpp src/core/MtkDma.cpp src/core/MtkFw.cpp \
         src/core/MtkScan.cpp src/core/MtkJoin.cpp src/core/MtkSec.cpp src/core/MtkNet.cpp src/core/MtkBa.cpp \
         src/core/MtkPower.cpp src/core/WTLWirelessEth.cpp src/core/MtkUserClient.cpp \
-        src/core/MtkCrypto.c src/core/MtkSupp.c src/core/MtkSuper.c out/gen/MtkFirmware.c
+        src/core/MtkCrypto.c src/core/MtkSupp.c src/core/MtkSuper.c src/core/MtkCsa.c out/gen/MtkFirmware.c
 
 KFLAGS := $(TARGET) -mkernel -fapple-kext -nostdinc -fno-builtin -fno-common -fno-stack-protector \
           -DKERNEL -DKERNEL_PRIVATE -DDRIVER_PRIVATE -DAPPLE -DNeXT \
@@ -50,8 +50,10 @@ out/linux/obj/kmod_info.o: src/kmod_info.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -DKEXT_ID=$(KEXT_ID) -DKEXT_VERSION='"$(KEXT_VERSION)"' -c $< -o $@
 
-# firmware blobs from linux-firmware, checked against the SHA256SUMS in firmware/mt7925 and firmware/mt7927
-out/gen/MtkFirmware.c: tools/gen_firmware.py firmware/mt7925/SHA256SUMS firmware/mt7927/SHA256SUMS
+# firmware blobs from linux-firmware, checked against the SHA256SUMS in firmware/mt7925 and firmware/mt7927 and the pins in the script
+out/gen/MtkFirmware.c: tools/gen_firmware.py firmware/mt7925/SHA256SUMS firmware/mt7927/SHA256SUMS \
+        firmware/mt7925/WIFI_MT7925_PATCH_MCU_1_1_hdr.bin firmware/mt7925/WIFI_RAM_CODE_MT7925_1_1.bin \
+        firmware/mt7927/WIFI_MT6639_PATCH_MCU_2_1_hdr.bin firmware/mt7927/WIFI_RAM_CODE_MT6639_2_1.bin
 	python3 tools/gen_firmware.py $@
 
 $(BIN): $(OBJS)
@@ -63,17 +65,21 @@ out/linux/$(NAME).kext/Contents/Info.plist: src/core/Info.plist
 	@mkdir -p $(dir $@)
 	cp $< $@
 
-# offline sanity: MH_KEXT_BUNDLE, kmod_info present, no C++ runtime symbols the kernel lacks
+# offline sanity: MH_KEXT_BUNDLE, kmod_info present, no C++ runtime symbols the kernel lacks (the list is shared with build.sh;
+# llvm-nm puts a U column before the name, Apple nm does not, so only the last field is looked at)
 check: $(BIN)
 	@llvm-objdump --macho --private-header $(BIN) | grep -q KEXTBUNDLE && echo "filetype: MH_KEXT_BUNDLE"
 	@llvm-nm $(BIN) | grep -q ' _kmod_info' && echo "kmod_info: present"
 	@echo "undefined symbols: $$(llvm-nm -u $(BIN) | wc -l)"
-	@! llvm-nm -u $(BIN) | grep -E '^_{2,3}(cxa_|Unwind|gxx_)' || (echo "FAIL: C++ runtime symbols the kernel does not export"; false)
+	@! llvm-nm -u $(BIN) | awk '{print $$NF}' | grep -E -f tools/forbidden-symbols.txt || (echo "FAIL: C++ runtime symbols the kernel does not export"; false)
 
 # host tests (clang, UBSan, Python oracle); they write only to out/tests/
 test:
 	bash tests/run.sh
 	bash tests/native/run.sh
+	bash tests/hwtrace/run.sh
+	bash tests/tools/run.sh
+	bash tests/report/run.sh
 
 clean:
 	rm -rf out

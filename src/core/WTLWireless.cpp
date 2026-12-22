@@ -52,6 +52,7 @@ int WTLWireless::fwOwn() {
 int WTLWireless::drvOwn() {
     for (int i = 0; i < MT792x_DRV_OWN_RETRY_COUNT; i++) {
         wr(MT_CONN_ON_LPCTL, PCIE_LPCR_HOST_CLR_OWN);
+        if (aspmOn) IOSleep(3);                 // let the low power engine finish before polling (mt76 d53ab629cff5: 2 to 3 ms)
         if (pollMsec(MT_CONN_ON_LPCTL, PCIE_LPCR_HOST_OWN_SYNC, 0, 50, 1))
             return i + 1;
     }
@@ -109,7 +110,7 @@ bool WTLWireless::start(IOService *provider) {
     // IONetworkingFamily takes the interface's IOBuiltin from the controller's provider, which is now this
     // core and no longer the PCI device: carry the device's "built-in" over so en1 stays built-in
     if (OSObject *builtin = pci->getProperty("built-in")) setProperty("built-in", builtin);
-    // open networks the connection manager may join by itself (SSID prefixes); none = never
+    // open networks the connection manager may join by itself (exact names); none = never
     if (OSArray *list = OSDynamicCast(OSArray, getProperty("MtkAutoOpenSsids"))) {
         for (unsigned i = 0; i < list->getCount() && nAutoOpenSsids < 4; i++) {
             OSString *s = OSDynamicCast(OSString, list->getObject(i));
@@ -151,6 +152,12 @@ bool WTLWireless::start(IOService *provider) {
     char feArg[16] = {};
     if (PE_parse_boot_argn("mtkfe", feArg, sizeof(feArg))) feNativeWanted = !strcmp(feArg, "native");
     setProperty("MtkFrontEnd", feNativeWanted ? "native" : "ethernet");   // the request after the boot-arg (I-133)
+    // Follow the AP's channel switch announcements (and act on the firmware's beacon-loss event) only with
+    // boot-arg mtkcsa=1 until it is tested; without it nothing new runs and nothing new is published
+    uint32_t csaArg = 0;
+    PE_parse_boot_argn("mtkcsa", &csaArg, sizeof(csaArg));
+    csaOn = csaArg == 1;
+    if (csaOn) setProperty("MtkW6Csa", "on, no announcement heard yet");
     OSNumber *rate = OSDynamicCast(OSNumber, getProperty("MtkDataRate"));
     if (rate && rate->unsigned32BitValue() >= 18 && rate->unsigned32BitValue() <= 25) dataRate = (uint8_t)rate->unsigned8BitValue();
     OSBoolean *pwr = OSDynamicCast(OSBoolean, getProperty("MtkPower"));
@@ -190,6 +197,7 @@ bool WTLWireless::start(IOService *provider) {
         setProperty("MtkChipOptIn", true);
     }
     if (chip->quirks & MTK_Q_ASPM_OFF) aspmOff();
+    aspmNote();
 
     setNum("MtkPciCommandBefore", pci->configRead16(kIOPCIConfigCommand), 16);
     pci->setMemoryEnable(true);
@@ -267,6 +275,7 @@ bool WTLWireless::start(IOService *provider) {
         {kIOPMPowerStateVersion1, kIOPMPowerOn, kIOPMPowerOn, kIOPMPowerOn, 0, 0, 0, 0, 0, 0, 0, 0},
     };
     PMinit();
+    pmInited = true;
     provider->joinPMtree(this);
     pmJoined = registerPowerDriver(this, powerStates, 2) == kIOReturnSuccess;
     setProperty("MtkPmJoined", pmJoined);
@@ -297,14 +306,19 @@ void WTLWireless::systemWillShutdown(IOOptionBits specifier) {
 }
 
 void WTLWireless::stop(IOService *provider) {
-    if (pmJoined) {
+    if (pmInited) {                             // PMinit ran even when registerPowerDriver failed
         PMstop();
-        pmJoined = false;
+        pmInited = pmJoined = false;
     }
     if (timer) {
         timer->cancelTimeout();
         if (workLoop) workLoop->removeEventSource(timer);
         OSSafeReleaseNULL(timer);
+    }
+    if (feFallbackCall) {
+        // thread_call_cancel_wait is private to Apple's kexts: cancel, and when the call already runs wait for its flag
+        if (thread_call_cancel(feFallbackCall)) feFallbackBusy = false;
+        for (int i = 0; i < 600 && feFallbackBusy; i++) IOSleep(100);     // startFrontEnd can take seconds
     }
     secReset();
     mtk_zero(wantPmk, sizeof(wantPmk));

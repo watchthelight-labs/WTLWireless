@@ -22,6 +22,11 @@ git -C "$MAIN" worktree add --no-checkout --detach "$WT" "$REF" >/dev/null 2>&1
 git -C "$WT" checkout "$REF" -- "$PREFIX" >/dev/null 2>&1
 BASE="$WT/$PREFIX"
 
+# build.sh takes the firmware from the working tree for both builds; say so when the ref has other blobs or another generator
+if ! git -C "$MAIN" diff --quiet "$REF" -- "$PREFIX/firmware" "$PREFIX/tools/gen_firmware.py" 2>/dev/null; then
+    echo "hwtrace: note: firmware or its generator differ from $REF; both traces use the firmware of the working tree" >&2
+fi
+
 "$HW/build.sh" "$BASE" "$OUT/base"
 "$HW/build.sh" "$MAIN" "$OUT/work"
 "$OUT/base/hwtrace" "$OUT/trace.base.txt"

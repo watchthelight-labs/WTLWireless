@@ -22,7 +22,7 @@ struct MtkCbtop {
 
 enum : uint32_t {
     MTK_Q_ASPM_OFF   = 1u << 0,         // clear L0s and L1 in the device's PCIe Link Control before any register access
-    MTK_Q_WFDMA_EXT  = 1u << 1,         // DTX and DRX pointers reset before the rings, none after; GLO_CFG bits 26 and 9 set, 20 clear
+    MTK_Q_WFDMA_EXT  = 1u << 1,         // DTX and DRX pointers reset before the rings, only DTX again after them; GLO_CFG bits 26 and 9 set, 20 clear
     MTK_Q_BAND_IDX   = 1u << 2,         // BSS info carries band_idx 0 (2.4 GHz) or 1 (5 and 6 GHz) instead of 0xff
     MTK_Q_DBDC       = 1u << 3,         // UNI command SET_DBDC_PARMS after the MAC init, a failure is only published
 };

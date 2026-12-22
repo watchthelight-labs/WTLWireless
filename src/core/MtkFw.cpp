@@ -96,7 +96,8 @@ void WTLWireless::ringReset(MtkRing &r) {
     rawWrite(r.regs + 12, 0);           // dma_idx
     rawWrite(r.regs + 0, r.desc.iova);  // desc_base
     rawWrite(r.regs + 4, r.n);          // ring_size
-    r.head = r.tail = (uint16_t)rawRead(r.regs + 12);
+    uint32_t idx = rawRead(r.regs + 12);   // a card that is gone reads all ones; an index outside the ring is never used
+    r.head = r.tail = idx < r.n ? (uint16_t)idx : 0;
     if (r.rx) {
         // mt76_dma_rx_fill: hand ndesc - 1 buffers to the device
         for (uint16_t k = 0; k + 1 < r.n; k++)
@@ -143,6 +144,7 @@ const uint8_t *WTLWireless::rxPoll(MtkRing &r, uint32_t *len) {
     if (!(ctrl & DMA_CTL_DMA_DONE))
         return nullptr;
     *len = (ctrl >> DMA_CTL_SD_LEN0_SHIFT) & 0x3fff;
+    if (*len > r.bufSize) *len = r.bufSize;     // the descriptor is written by the device: never read past our buffer
     rxCtrl = ctrl;
     return r.bufs.va + r.tail * r.bufSize;
 }
@@ -269,12 +271,17 @@ int WTLWireless::loadPatch() {
     int sem = patchSem(true);
     setNum("MtkW3PatchSemGet", (uint32_t)sem);
     if (sem == PATCH_IS_DL) return 0;
-    if (sem != PATCH_NOT_DL_SEM_SUCCESS) return -1;
+    if (sem != PATCH_NOT_DL_SEM_SUCCESS) {
+        IOLog("WTLWireless: patch download: semaphore get answered %d (2 taken, 1 already downloaded, 0 refused, below 0 no answer)\n", sem);
+        return -1;
+    }
 
     uint32_t nRegion = be32(fw + 44);        // hdr->desc.n_region (desc at 32, n_region at +12)
     setNum("MtkW3PatchSections", nRegion);
-    int ret = 0;
+    int ret = 0, init = 0, finish = 0;
+    uint32_t sect = 0;
     for (uint32_t i = 0; i < nRegion && !ret; i++) {
+        sect = i;
         const uint8_t *sec = fw + 96 + i * 64;  // sizeof(patch_hdr) = 96, sizeof(patch_sec) = 64
         if ((be32(sec) & 0xffff) != 0x2) { ret = -2; break; }   // PATCH_SEC_TYPE_INFO
         uint32_t offs = be32(sec + 4), addr = be32(sec + 12), len = be32(sec + 16), info = be32(sec + 20);
@@ -286,6 +293,7 @@ int WTLWireless::loadPatch() {
         }
         if (offs + len > *chip->patch.len) { ret = -3; break; }
         int r = initDownload(addr, len, mode);
+        init = r;
         setNum(i ? "MtkW3PatchInit1" : "MtkW3PatchInit0", (uint32_t)r);
         if (r) { ret = -4; break; }
         if (sendScatter(fw + offs, len)) { ret = -5; break; }
@@ -293,12 +301,15 @@ int WTLWireless::loadPatch() {
     if (!ret) {
         uint8_t req[4] = {0};               // check_crc = 0
         int st = mcuCmd(CMD_PATCH_FINISH_REQ, req, sizeof(req));
+        finish = st;
         setNum("MtkW3PatchFinish", (uint32_t)st);
         if (st) ret = -6;
     }
     int rel = patchSem(false);
     setNum("MtkW3PatchSemRelease", (uint32_t)rel);
     if (rel != PATCH_REL_SEM_SUCCESS && !ret) ret = -7;
+    if (ret) IOLog("WTLWireless: patch download: result %d at section %u of %u (init %d, finish %d, semaphore release %d)\n",
+                   ret, sect, nRegion, init, finish, rel);
     return ret;
 }
 
@@ -418,7 +429,11 @@ int WTLWireless::hwStart() {
     int fw = fwOwn(), drv = drvOwn();
     setNum("MtkW3FwOwnTries", (uint32_t)fw);
     setNum("MtkW3DrvOwnTries", (uint32_t)drv);
-    if (drv < 0) { step("W3 fail: drv_own before firmware"); return -4; }
+    if (drv < 0) {
+        IOLog("WTLWireless: drv_own before firmware failed (fw_own %d, drv_own %d)\n", fw, drv);
+        step("W3 fail: drv_own before firmware");
+        return -4;
+    }
     rmw(PCIE_MAC_PM, 1u << 8, 1u << 8);                                           // L0S_DIS
 
     setProperty("MtkFwPatchSha256", chip->patch.sha256);
@@ -429,7 +444,11 @@ int WTLWireless::hwStart() {
     step("W3 patch done");
     int r = loadRam();
     setNum("MtkW3RamResult", (uint32_t)r);
-    if (r) { step("W3 fail: RAM download"); return -6; }
+    if (r) {
+        IOLog("WTLWireless: RAM download: result %d (-1 size, -2 init, -3 data, -4 start)\n", r);
+        step("W3 fail: RAM download");
+        return -6;
+    }
 
     bool ready = pollMsec(CONN_ON_MISC, 3, 3, 1500, 10);   // MT_TOP_MISC2_FW_N9_RDY
     setNum("MtkConnOnMisc", rr(CONN_ON_MISC));
@@ -465,6 +484,7 @@ int WTLWireless::bringUp() {
     setProperty("MtkMilestone", "W6");
     // 0.9.0: station ready, then the front end (link down) and the tick; the connection manager scans and joins
     if (hwInit() == 0) {
+        coreReady = true;                       // front ends may take the ops table from here on
         scanWanted = true;
         netStage();
     }
@@ -514,6 +534,19 @@ void WTLWireless::aspmOff() {
     setNum("MtkPcieLinkCtlAfter", pci->configRead16(cap + 0x10), 16);
 }
 
+// Link Control of this device, for every chip: whether L0s or L1 is enabled when the driver takes over. When it is, drvOwn
+// waits 3 ms after each CLR_OWN, as mt76 does when ASPM is supported (d53ab629cff5, MediaTek). mt76 also counts ASPM
+// enabled on the parent bridge; only this device is read here.
+void WTLWireless::aspmNote() {
+    aspmOn = false;
+    uint8_t cap = 0;
+    if (!pci->findPCICapability(kIOPCIPCIExpressCapability, &cap) || !cap) return;
+    uint16_t lc = pci->configRead16(cap + 0x10);
+    aspmOn = (lc & 0x3) != 0;
+    setNum("MtkPcieLinkCtl", lc, 16);
+    IOLog("WTLWireless: PCIe Link Control 0x%04x (ASPM L0s %s, L1 %s)\n", lc, (lc & 1) ? "on" : "off", (lc & 2) ? "on" : "off");
+}
+
 // PCIe function level reset, the last resort when WFSYS reset did not bring the chip back. Config space (BARs, MSI)
 // is saved and restored around it by IOPCIFamily, as for sleep. false when the card does not offer FLR.
 bool WTLWireless::pciFlr() {
@@ -548,6 +581,7 @@ void WTLWireless::quiesce(const char *why) {
     if (irqIndex >= 0) pci->disableInterrupt(irqIndex);
     rawWrite(WFDMA0_HOST_INT_ENA, 0);
     rawWrite(PCIE_MAC_INT_ENABLE, 0);
+    (void)rawRead(PCIE_MAC_INT_ENABLE);                           // the read flushes both posted mask writes (mt76 b0d32d743934)
     int drv = drvOwn();
     rawWrite(WFDMA0_GLO_CFG, rawRead(WFDMA0_GLO_CFG) & ~(GLO_TX_DMA_EN | GLO_RX_DMA_EN));
     bool idle = pollMsec(WFDMA0_GLO_CFG, GLO_TX_DMA_BUSY | GLO_RX_DMA_BUSY, 0, 100, 1);

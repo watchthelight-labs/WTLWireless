@@ -74,18 +74,26 @@ uint32_t Mt7925Model::read(uint32_t off) {
         uint32_t f = (off & 0xf) / 4;
         v = f == 0 ? r.base : f == 1 ? r.size : f == 2 ? r.cpu : r.dma;
     } else if (off == R_LPCTL) {
-        if (ownPending) { v = ownSync; ownSync = ownTarget; ownPending = false; }
+        if (ownPending) {
+            v = ownSync;
+            if (!hw_fault(HW_F_WAIT, "ownership handshake to %s", ownTarget ? "firmware" : "driver")) ownSync = ownTarget;
+            ownPending = false;
+        }
         else v = ownSync;
         v <<= 2;                                   // PCIE_LPCR_HOST_OWN_SYNC is bit 2
     } else if (is7927() && off == R_CB_ROMCODE) {
-        if (rstPending) { rstPending = false; rstDone = true; v = 0; }   // the ROM code idles on the read after MCU_OWN_SET
+        if (rstPending) {                          // the ROM code idles on the read after MCU_OWN_SET
+            rstPending = false;
+            rstDone = !hw_fault(HW_F_WAIT, "ROM code idle after reset");
+            v = 0;
+        }
         else v = rstDone ? 0x1d1e : 0;
     } else if (!is7927() && off == R_WFSYS_RST) {
         uint32_t s = regs.count(off) ? regs[off] : 0;
-        if (rstPending) { rstPending = false; rstDone = true; v = s & ~0x10u; }
+        if (rstPending) { rstPending = false; rstDone = !hw_fault(HW_F_WAIT, "WFSYS reset done"); v = s & ~0x10u; }
         else v = s | (rstDone ? 0x10u : 0);        // bit 4: WFSYS init done
     } else if (off == R_CONN_ON_MISC) {
-        if (n9Pending) { n9Pending = false; n9Ready = true; v = 0; }
+        if (n9Pending) { n9Pending = false; n9Ready = !hw_fault(HW_F_WAIT, "N9 ready after FW_START"); v = 0; }
         else v = n9Ready ? 3 : 0;                  // FW_N9_RDY bits 1:0
     } else if (off == R_GLO_CFG) {
         v = (regs.count(off) ? regs[off] : 0) & ~0xau;   // GUESS: the DMA engines are never busy
@@ -133,6 +141,11 @@ void Mt7925Model::write(uint32_t off, uint32_t val) {
     regs[mapped ? (1ull << 32 | chip) : key(off)] = val;
 }
 
+bool Mt7925Model::dmaEnabled() {
+    auto g = regs.find(R_GLO_CFG);
+    return g != regs.end() && (g->second & 5) != 0;
+}
+
 void Mt7925Model::ringWrite(bool isTx, int idx, int field, uint32_t val) {
     ModelRing &r = isTx ? tx[idx] : rx[idx];
     switch (field) {
@@ -151,6 +164,7 @@ void Mt7925Model::txKick(int idx) {
     ModelRing &r = tx[idx];
     auto g = regs.find(R_GLO_CFG);
     if (g == regs.end() || !(g->second & 1) || !r.size) return;
+    if (r.dma != r.cpu && hw_fault(HW_F_WAIT, "TX ring %d not fetched", idx)) return;   // the descriptors stay; the next kick takes them
     while (r.dma != r.cpu) {
         const uint32_t *d = (const uint32_t *)(hw_dma_host(r.base) + r.dma * 16);
         uint32_t len = (d[1] >> 16) & 0x3fff;
@@ -184,6 +198,7 @@ bool Mt7925Model::rxInject(int ring, const uint8_t *data, uint32_t len) {
 
 // MCU event on RX ring 0: RXD type 7 (event), id at 36, sequence at 37, body from bodyAt
 void Mt7925Model::mcuReply(uint8_t eid, uint8_t seq, const std::vector<uint8_t> &body, uint32_t bodyAt) {
+    if (hw_fault(HW_F_DROP, "%s", what)) return;           // the firmware never answers
     std::vector<uint8_t> pkt(std::max<size_t>(48, bodyAt + body.size()), 0);
     p32(pkt.data(), (7u << 27) | (uint32_t)pkt.size());
     pkt[36] = eid;
@@ -203,11 +218,13 @@ void Mt7925Model::mcuTx(const uint8_t *m, uint32_t len) {
     if (legacy) {
         uint8_t cid = m[36];
         hw_trace("MCU legacy cid 0x%02x seq %u len %u hdr %08x fnv %08x", cid, seq, plen, fnv(m, hdrLen), fnv(pl, plen));
+        snprintf(what, sizeof what, "legacy cid 0x%02x", cid);
         uint8_t status = 0;
         switch (cid) {
         case 0x10: {                                   // PATCH_SEM_CONTROL: GET -> 2 (not downloaded, semaphore taken), RELEASE -> 3
             uint32_t op = plen >= 4 ? g32(pl) : 0;
-            if (op == 1) { status = semHeld ? 1 : 2; semHeld = true; }
+            if (op == 1 && g_hw_semget >= 0) status = (uint8_t)g_hw_semget;   // --semget: a fixed answer to every GET
+            else if (op == 1) { status = semHeld ? 1 : 2; semHeld = true; }
             else { status = 3; semHeld = false; }
             break;
         }
@@ -215,20 +232,26 @@ void Mt7925Model::mcuTx(const uint8_t *m, uint32_t len) {
         case 0x02: n9Pending = true; break;            // FW_START_REQ: the N9 comes up (GUESS: after one status read)
         default: break;                                // PATCH_FINISH_REQ and the rest: status 0
         }
+        if (hw_fault(HW_F_ERR, "%s", what)) status = 0xff;      // a status the driver has no name for
         mcuReply(cid, seq, std::vector<uint8_t>{ status }, 40);
         return;
     }
     uint16_t cid = g16(m + 34);
     uint8_t opt = m[43];
     hw_trace("MCU uni cid 0x%02x seq %u opt 0x%02x len %u hdr %08x fnv %08x", cid, seq, opt, plen, fnv(m, hdrLen), fnv(pl, plen));
+    lastUni[cid].assign(pl, pl + plen);
     uint16_t tag = plen >= 6 ? g16(pl + 4) : 0xffff;
+    snprintf(what, sizeof what, "uni cid 0x%02x tag %u", cid, tag == 0xffff ? 0u : (unsigned)tag);
     if (is7927() && plen >= 12) {                      // band_idx as the firmware would read it, for the golden sequence
         if (cid == 0x01 && tag == 0) hw_trace("BAND dev %u %u", pl[8], pl[1]);               // DEV_INFO_ACTIVE: active, band_idx
         if (cid == 0x02 && tag == 0 && plen >= 16) hw_trace("BAND bss %u %u", pl[8], pl[11]);   // BSS_INFO_BASIC: active, band_idx
         if (cid == 0x16) hw_trace("BAND scan %u", pl[0] >> 7);                               // SCAN_REQ seq_num bit 7 = band_idx
     }
     std::vector<uint8_t> body;
-    if (cid == 0x0e && tag == 3) {                     // CHIP_CONFIG NIC_CAPA: one element, the MAC address (tag 7)
+    if (hw_fault(HW_F_ERR, "%s", what)) {              // the firmware refuses: {cid, pad[3], status 1}, as the driver reads it
+        body = { (uint8_t)cid, 0, 0, 0, 1, 0, 0, 0 };
+        mcuReply(0x01, seq, body, 44);
+    } else if (cid == 0x0e && tag == 3) {                     // CHIP_CONFIG NIC_CAPA: one element, the MAC address (tag 7)
         body = { 1, 0, 0, 0, 7, 0, 12, 0, kStaMac[0], kStaMac[1], kStaMac[2], kStaMac[3], kStaMac[4], kStaMac[5], 0, 0 };
         mcuReply(0x01, seq, body, 44);
     } else if (cid == 0x2d && tag == 1 && !(opt & 4)) {   // EFUSE_CTRL read: 32 data bytes at 44 + 48 (GUESS: all zero, HW_TYPE encap 0)
@@ -240,10 +263,12 @@ void Mt7925Model::mcuTx(const uint8_t *m, uint32_t len) {
     if (cid == 0x27 && tag == 0 && plen >= 10) {       // ROC acquire: the channel is granted (event 0x27, token at 53, status at 54)
         std::vector<uint8_t> ev(8, 0);
         ev[5] = pl[9];
+        snprintf(what, sizeof what, "event ROC grant");
         mcuReply(0x27, 0, ev, 48);
     }
     if (cid == 0x16) {                                 // SCAN_REQ: beacons on the data ring, then SCAN_DONE
         scanBeacons();
+        snprintf(what, sizeof what, "event scan done");
         mcuReply(0x0e, 0, std::vector<uint8_t>{}, 44);
     }
 }

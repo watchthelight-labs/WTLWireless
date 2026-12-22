@@ -15,15 +15,25 @@ extern uint16_t g_hw_pci_device;       // PCI device ID the fake card reports (-
 extern bool g_hw_old_set;              // the older MtkWlan class is in the kernel too (--oldset)
 extern uint16_t g_hw_chip;             // the silicon behind the fake card: 0x7925, or 0x7927 (--chip)
 extern int g_hw_chipid_raw;            // CHIPID word the card reports, -1 = the chip's own (--chipid)
+extern int g_hw_semget;                // answer to PATCH_SEM_CONTROL GET, -1 = the model's own (--semget)
+extern bool g_hw_log;                  // write the driver's IOLog lines as LOG lines (--log)
 extern int g_hw_lnkctl;                // PCIe Link Control of the fake card, -1 = no PCIe capability (--lnkctl)
 void hw_set_bootarg(const char *kv);
 bool hw_bootarg(const char *key, uint32_t *val);   // boot-args given with --bootarg key=value
 uint8_t *hw_dma_alloc(uint32_t size, uint32_t align, uint32_t *iova);
+void hw_dma_free(uint32_t iova);       // the block is made inaccessible, so a later use of it is a fault, not silent memory
 uint8_t *hw_dma_host(uint32_t iova);
 uint8_t *hw_bar();
 uint32_t hw_bar_len();
 uint32_t hw_pci_cmd(uint32_t set, uint32_t clr);
 uint64_t hw_uptime();
+
+// ---- fault injection (fault.cpp, host_shim.cpp). Every place where the bring-up can fail asks hw_fault() once. A run with
+// no fault selected only counts the points; with a selected point the one call that is number n of its kind returns true.
+enum { HW_F_ALLOC, HW_F_WAIT, HW_F_DROP, HW_F_ERR, HW_F_KINDS };
+bool hw_fault(int kind, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+bool hw_gone();                        // --gone n: from access n on the card has dropped off the bus (reads all ones, writes lost)
+extern int g_hw_live_objects;          // OSObjects alive; the driver and what it made must all be gone after release
 
 // ---- basic types
 typedef int IOReturn;
@@ -53,7 +63,9 @@ constexpr IOReturn kIOReturnBusy = (IOReturn)0xe00002d5;
 class OSObject {
 public:
     int rc = 1;
-    virtual ~OSObject() {}
+    OSObject() { g_hw_live_objects++; }
+    OSObject(const OSObject &) = delete;
+    virtual ~OSObject() { g_hw_live_objects--; }
     virtual bool init() { return true; }
     virtual void free() {}
     void retain() { rc++; }
@@ -107,6 +119,7 @@ public:
     OSObject *owner = nullptr;
     Action action = nullptr;
     static IOTimerEventSource *timerEventSource(OSObject *o, Action a) {
+        if (hw_fault(HW_F_ALLOC, "timer event source")) return nullptr;
         auto *t = new IOTimerEventSource;
         t->owner = o;
         t->action = a;
@@ -118,8 +131,8 @@ public:
 class IOWorkLoop : public OSObject {
 public:
     typedef IOReturn (*Action)(OSObject *, void *, void *, void *, void *);
-    static IOWorkLoop *workLoop() { return new IOWorkLoop; }
-    IOReturn addEventSource(IOEventSource *) { return kIOReturnSuccess; }
+    static IOWorkLoop *workLoop() { return hw_fault(HW_F_ALLOC, "work loop") ? nullptr : new IOWorkLoop; }
+    IOReturn addEventSource(IOEventSource *) { return hw_fault(HW_F_ALLOC, "add event source") ? kIOReturnError : kIOReturnSuccess; }
     IOReturn removeEventSource(IOEventSource *) { return kIOReturnSuccess; }
     IOReturn runAction(Action a, OSObject *t, void *a0 = nullptr, void *a1 = nullptr, void *a2 = nullptr, void *a3 = nullptr) {
         return a(t, a0, a1, a2, a3);
@@ -186,6 +199,7 @@ class IOPCIDevice : public IOService {
 public:
     // the card in the Legion: 14c3:7925; subsystem IDs read 0 so no machine detail enters the trace
     uint16_t configRead16(uint32_t off) {
+        if (hw_gone()) return 0xffff;
         switch (off) {
         case kIOPCIConfigCommand: return (uint16_t)hw_pci_cmd(0, 0);
         case kIOPCIConfigVendorID: return 0x14c3;
@@ -194,13 +208,13 @@ public:
         default: return 0;
         }
     }
-    uint32_t configRead32(uint32_t) { return 0; }
+    uint32_t configRead32(uint32_t) { return hw_gone() ? 0xffffffffu : 0; }
     void configWrite16(uint32_t off, uint16_t v) { hw_trace("PCI cfgw16 0x%02x 0x%04x", off, v); if (off == 0x90) g_hw_lnkctl = v; }
     void setMemoryEnable(bool on) { hw_pci_cmd(on ? 2 : 0, on ? 0 : 2); hw_trace("PCI memory %d", on); }
     void setBusMasterEnable(bool on) { hw_pci_cmd(on ? 4 : 0, on ? 0 : 4); hw_trace("PCI busmaster %d", on); }
-    IOMemoryMap *mapDeviceMemoryWithRegister(uint8_t) { return new IOMemoryMap; }
+    IOMemoryMap *mapDeviceMemoryWithRegister(uint8_t) { return hw_fault(HW_F_ALLOC, "map BAR0") ? nullptr : new IOMemoryMap; }
     IOReturn getInterruptType(int i, int *t) { if (i != 0) return kIOReturnBadArgument; *t = kIOInterruptTypePCIMessaged; return kIOReturnSuccess; }
-    IOReturn registerInterrupt(int i, OSObject *, IOInterruptAction, void *) { hw_trace("PCI irq register %d", i); return kIOReturnSuccess; }
+    IOReturn registerInterrupt(int i, OSObject *, IOInterruptAction, void *) { if (hw_fault(HW_F_ALLOC, "register interrupt")) return kIOReturnError; hw_trace("PCI irq register %d", i); return kIOReturnSuccess; }
     IOReturn unregisterInterrupt(int i) { hw_trace("PCI irq unregister %d", i); return kIOReturnSuccess; }
     IOReturn enableInterrupt(int i) { hw_trace("PCI irq enable %d", i); return kIOReturnSuccess; }
     IOReturn disableInterrupt(int i) { hw_trace("PCI irq disable %d", i); return kIOReturnSuccess; }
@@ -217,13 +231,15 @@ class IOBufferMemoryDescriptor : public OSObject {
 public:
     uint8_t *mem = nullptr;
     uint32_t iova = 0, size = 0;
+    void free() override { if (mem) hw_dma_free(iova); mem = nullptr; }
     static IOBufferMemoryDescriptor *inTaskWithPhysicalMask(void *, IOOptionBits, mach_vm_size_t sz, mach_vm_address_t) {
+        if (hw_fault(HW_F_ALLOC, "dma buffer %u bytes", (unsigned)sz)) return nullptr;
         auto *b = new IOBufferMemoryDescriptor;
         b->size = (uint32_t)sz;
         b->mem = hw_dma_alloc(b->size, 4096, &b->iova);
         return b;
     }
-    IOReturn prepare() { return kIOReturnSuccess; }
+    IOReturn prepare() { return hw_fault(HW_F_ALLOC, "dma prepare") ? kIOReturnError : kIOReturnSuccess; }
     IOReturn complete() { return kIOReturnSuccess; }
     void *getBytesNoCopy() { return mem; }
     uint64_t getPhysicalSegment(uint64_t, uint64_t *, IOOptionBits) { return iova; }
@@ -234,11 +250,17 @@ public:
     struct Segment64 { UInt64 fIOVMAddr, fLength; };
     IOBufferMemoryDescriptor *md = nullptr;
     static IODMACommand *withSpecification(int, UInt8, UInt64, MappingOptions, UInt64, UInt32, IOMapper *, void * = nullptr) {
+        if (hw_fault(HW_F_ALLOC, "dma command")) return nullptr;
         return new IODMACommand;
     }
-    IOReturn setMemoryDescriptor(IOBufferMemoryDescriptor *m, bool) { md = m; return kIOReturnSuccess; }
+    IOReturn setMemoryDescriptor(IOBufferMemoryDescriptor *m, bool) {
+        if (hw_fault(HW_F_ALLOC, "dma set descriptor")) return kIOReturnError;
+        md = m;
+        return kIOReturnSuccess;
+    }
     IOReturn clearMemoryDescriptor(bool) { md = nullptr; return kIOReturnSuccess; }
     IOReturn gen64IOVMSegments(UInt64 *, Segment64 *seg, UInt32 *n) {
+        if (hw_fault(HW_F_ALLOC, "dma segments")) return kIOReturnError;
         seg->fIOVMAddr = md->iova;
         seg->fLength = md->size;
         *n = 1;
@@ -248,7 +270,7 @@ public:
 #define kIODMACommandOutputHost64 0
 
 // ---- logging, time, boot args, kernel services
-inline void IOLog(const char *, ...) {}
+void IOLog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void IOSleep(unsigned ms);
 void IODelay(unsigned us);
 inline void clock_get_uptime(uint64_t *t) { *t = hw_uptime(); }
@@ -267,7 +289,7 @@ inline bool PE_parse_boot_arg_str(const char *k, char *out, int n) {
 }
 typedef void *thread_call_t;
 typedef void (*thread_call_func_t)(void *, void *);
-inline thread_call_t thread_call_allocate(thread_call_func_t, void *) { return (thread_call_t)1; }
+inline thread_call_t thread_call_allocate(thread_call_func_t, void *) { return hw_fault(HW_F_ALLOC, "thread call") ? nullptr : (thread_call_t)1; }
 inline bool thread_call_enter(thread_call_t) { hw_unexpected("thread_call_enter"); return false; }
 inline bool thread_call_cancel(thread_call_t) { return false; }
 inline bool thread_call_free(thread_call_t) { return true; }
