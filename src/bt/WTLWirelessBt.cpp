@@ -739,10 +739,18 @@ int WTLWirelessBt::funcOn() {
     int n = wmt(WMT_FUNC_CTRL, 0, &on, 1, e, sizeof(e));
     if (n < 0)
         return n == -2 ? -2 : -1;
-    // struct btmtk_hci_wmt_evt_funcc: __be16 status after the 7-byte header; 0x404 = ON_DONE, 0x420 = ON_PROGRESS
-    uint32_t st = n >= 9 ? ((uint32_t)e[7] << 8 | e[8]) : 0xFFFF;
-    setProperty("MtkBtFuncCtrlStatus", st, 32);
-    say("bluetooth function on (flag %u status %04x)", e[6], st);
+    // struct btmtk_hci_wmt_evt_funcc: __be16 status after the 7-byte header; 0x404 = ON_DONE, 0x420 = ON_PROGRESS. A plain
+    // enable request is acked with the header alone (Linux btmtk_usb_hci_wmt_sync: the flag byte is the result), which is
+    // what this firmware does; the status word is published only when the event carries one. Recorded, not acted on.
+    setProperty("MtkBtFuncCtrlLen", (uint32_t)n, 32);
+    setProperty("MtkBtFuncCtrlFlag", (uint32_t)e[6], 32);
+    if (n >= 9) {
+        uint32_t st = (uint32_t)e[7] << 8 | e[8];
+        setProperty("MtkBtFuncCtrlStatus", st, 32);
+        say("bluetooth function on (flag %u status %04x)", e[6], st);
+    } else {
+        say("bluetooth function on (flag %u, %d bytes, no status word)", e[6], n);
+    }
     return 0;
 }
 
@@ -774,8 +782,10 @@ void WTLWirelessBt::funcOff(const char *why) {
             fail("%s: func ctrl 0 failed", why);
             setProperty("MtkBtFuncOff", "failed");
         } else {
-            uint32_t st = n >= 9 ? ((uint32_t)e[7] << 8 | e[8]) : 0xFFFF;
-            say("%s: bluetooth function off (status %04x)", why, st);
+            if (n >= 9)
+                say("%s: bluetooth function off (flag %u status %04x)", why, e[6], (uint32_t)e[7] << 8 | e[8]);
+            else
+                say("%s: bluetooth function off (flag %u, %d bytes, no status word)", why, e[6], n);
             setProperty("MtkBtFuncOff", why);
             state("off");
         }

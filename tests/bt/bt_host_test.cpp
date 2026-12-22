@@ -200,6 +200,21 @@ int main() {
         CHECK("FUNC_CTRL never answers: gives up in error after the per-start reset budget", bt->prop("MtkBtState") == "error" && W.resets <= (int)kMaxResets);
         finish(bt, p);
     }
+    // 5. what the registry says about the FUNC_CTRL answer: 7 bytes carry no status word
+    {
+        Script s; s.funcOnLen = 7;
+        resetWorld(s);
+        FakeIntf *p; WTLWirelessBt *bt = startAndWait(p);
+        CHECK("header-only FUNC_CTRL answer: ready", bt->prop("MtkBtState") == "ready");
+        CHECK("header-only FUNC_CTRL answer: length 7 published", bt->prop("MtkBtFuncCtrlLen") == "7");
+        CHECK("header-only FUNC_CTRL answer: no status word invented", bt->prop("MtkBtFuncCtrlStatus") == "");
+        finish(bt, p);
+        Script t; t.funcOnLen = 9; t.funcOnStatus = 0x0404;
+        resetWorld(t);
+        bt = startAndWait(p);
+        CHECK("FUNC_CTRL answer with a status word: published as it is", bt->prop("MtkBtFuncCtrlStatus") == std::to_string(0x0404) && bt->prop("MtkBtFuncCtrlLen") == "9");
+        finish(bt, p);
+    }
     printf("%s\n", fails ? "bt host test: FAILED" : "bt host test: all ok");
     return fails ? 1 : 0;
 }

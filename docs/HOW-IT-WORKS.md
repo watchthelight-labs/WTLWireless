@@ -229,7 +229,7 @@ Everything runs in a kernel thread started from `start()`, so the boot is never 
 5. Download `BT_RAM_CODE_MT7925_1_1_hdr.bin` (embedded at build time with its SHA-256). The blob has a 32-byte header, a 64-byte global descriptor and a section map of up to 16 entries; this one has 5 sections, 3 with payload (74,176, 332,224 and 41,472 bytes). For each section: a WMT PATCH_DWNLD query carrying the 52-byte section spec, which the firmware answers with download, already loaded, or busy. Already loaded is skipped (as Linux does), busy is retried every 100 ms up to 20 times, otherwise the section goes out in 250-byte blocks with a first / middle / last flag. Then 110 ms for activation.
 6. Sleep protection bypass again: activation turns the protection back on, so the same write as step 4 goes out before FUNC_CTRL.
 7. Endpoint reset option: register 0x74011890 = 0x00010001, as `btmtk_usb_setup` does for the 7925.
-8. FUNC_CTRL 1: turn the Bluetooth function on; the status word from the event is recorded (`MtkBtFuncCtrlStatus`).
+8. FUNC_CTRL 1: turn the Bluetooth function on; the length and flag byte of the event are recorded (`MtkBtFuncCtrlLen`, `MtkBtFuncCtrlFlag`), and the status word (`MtkBtFuncCtrlStatus`) when the event has one.
 9. Close: stop the interrupt read, close the interface, `MtkBtState` = `ready`.
 
 WMT commands are HCI vendor command 0xFC6F sent as a class request on the default control endpoint. The WMT event (HCI event 0xE4) is read back with a vendor IN request (bRequest 1, wValue 0x30), polled for at most 2 s per command.
@@ -251,4 +251,4 @@ Any failure ends with `MtkBtState` = `error`, the step name in `MtkBtStep`, the 
 
 - The uhw register reads (request type 0xDE) run on every start (the sleep protection bypass) and on the subsystem reset path. If IOUSBHost rejects the odd recipient bits, the bypass is skipped with a `uhw ... read failed` line and `MtkBtSlpProt` = `read failed`, and the reset path fails cleanly the same way.
 - If `bluetoothd` opens the interface before WTLWirelessBt (it should not at boot, since kexts start first), WTLWirelessBt waits 10 s and gives up with `interface busy`.
-- The FUNC_CTRL status word this firmware returns is `0xffff`, not the `0x0404` Linux checks for, and Bluetooth still comes on. The value is recorded, not acted on.
+- This firmware answers FUNC_CTRL with the header alone (7 or 8 bytes, flag 0) and no status word, which Linux accepts as done (`btmtk_usb_hci_wmt_sync`). Up to 0.15.5 the loader published `0xffff` as the status in that case; it was its own marker, not a chip value. Nothing acts on the flag or the status.

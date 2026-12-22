@@ -166,7 +166,7 @@ Versions before 0.14.0 in this table are those of `MtkBt.kext`.
 | 0.2.0 | Legion 5 15IAX10, macOS 26.7.1 (25G241), OpenCore 1.0.8, BlueToolFixup 2.7.2 | controller on at every boot since 2026-10-16; AirPods Pro pair, connect and play; `MtkBtState` = `ready`, 3 sections and 447,872 bytes sent, about 20 s from open to close on the current boot |
 | 0.1.0 | same laptop, macOS 15.8.1 (24H32) | first version that brought the controller up on cold boots |
 
-What the firmware answers for the FUNC_CTRL status word is not what Linux expects: this chip and firmware (build 20260813113236) return `0xffff` and Bluetooth still comes on, so the value is only recorded.
+This chip and firmware (build 20260813113236) answer FUNC_CTRL with the WMT header alone (7 or 8 bytes; the old loader did not log which) and no status word, flag 0. Linux treats a header-only answer as done, so Bluetooth coming on is the expected result. The loader publishes the length and flag (`MtkBtFuncCtrlLen`, `MtkBtFuncCtrlFlag`) and the status word only when there is one. Releases up to 0.15.5 showed `MtkBtFuncCtrlStatus` = `0xffff` for this case; that was the loader's own marker for "no status word", not something the chip sent.
 
 The MT7925 has two things `bluetoothd` on macOS Tahoe does not expect (an LE connection quirk that crash-loops `bluetoothd`, and a Read Clock reply that leaves AirPods silent). Those are not firmware loading problems and live in a separate Lilu plugin, [WTLLegionBtFix](https://github.com/watchthelight-labs/WTLLegionBtFix). You want both.
 
@@ -336,7 +336,8 @@ Bluetooth: `ioreg -rc WTLWirelessBt -l | grep MtkBt`
 | `MtkBtEndpoints` | interrupt IN, bulk IN, bulk OUT addresses of interface 0 |
 | `MtkBtOpenTries` | attempts until the interface opened |
 | `MtkBtSections`, `MtkBtSectionsSent`, `MtkBtSectionsSkipped`, `MtkBtBytesSent`, `MtkBtBlocksSent` | download counters |
-| `MtkBtFuncCtrlStatus` | status word of the FUNC_CTRL event |
+| `MtkBtFuncCtrlLen`, `MtkBtFuncCtrlFlag` | length of the FUNC_CTRL event (7 or 8 when it is the header alone) and the flag byte of its header (0 = done) |
+| `MtkBtFuncCtrlStatus` | status word of the FUNC_CTRL event; absent when the event has none |
 | `MtkBtWarmPath`, `MtkBtSubsysReset` | only set when the warm-reboot handling ran |
 | `MtkBtSlpProt` | sleep protection bypass: `bypass set`, `was already bypassed`, `read failed`, `write failed` |
 | `MtkBtFuncOff` | where FUNC_CTRL 0 was sent (`stop`, `restart`, `power off`) or `failed` |
