@@ -93,7 +93,7 @@ reload path and the stop path are covered too. A faulted run is judged by its en
   case is in `fault-accepted.txt`.
 
 `fault-accepted.txt` holds the cases that are accepted, one line each, with the reason. An entry that no case needs any more
-fails a run at `--stride 1` with all kinds; a shorter run prints "stale list entries not checked". An entry for a defect that is open is marked OPEN DEFECT and comes out with the fix.
+fails a run at `--stride 1` with all kinds; a shorter run prints "stale list entries not checked". An entry for a defect that is open is marked OPEN DEFECT and comes out with the fix; there is none now.
 
 **Gone.** From register access n on, every BAR read returns `0xffffffff`, writes are lost, and config space reads `0xffff`, as if
 the card had been pulled or its link had dropped. Run for every n. The DMA blocks sit between inaccessible pages

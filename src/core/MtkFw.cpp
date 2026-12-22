@@ -96,7 +96,8 @@ void WTLWireless::ringReset(MtkRing &r) {
     rawWrite(r.regs + 12, 0);           // dma_idx
     rawWrite(r.regs + 0, r.desc.iova);  // desc_base
     rawWrite(r.regs + 4, r.n);          // ring_size
-    r.head = r.tail = (uint16_t)rawRead(r.regs + 12);
+    uint32_t idx = rawRead(r.regs + 12);   // a card that is gone reads all ones; an index outside the ring is never used
+    r.head = r.tail = idx < r.n ? (uint16_t)idx : 0;
     if (r.rx) {
         // mt76_dma_rx_fill: hand ndesc - 1 buffers to the device
         for (uint16_t k = 0; k + 1 < r.n; k++)

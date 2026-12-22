@@ -205,6 +205,18 @@ echo "hwtrace: DMA request checked in the source: 32 bit address space, physical
 # The chip table: invariants over every row (identity, firmware blobs, fixed map, RX rings, prefetch, reset path, capabilities)
 bash "$HW/chips.sh" "$MAIN" | sed 's/^/hwtrace: /'
 
+# The card is gone while the rings are set up (hwStart, accesses 40 to 74): every read is all ones, dma_idx too. The ring index
+# must not be taken from that register, or rxArm writes descriptors at 0xffff. The run must end without a crash. The twin: a
+# card that never goes away must bring the driver up as before.
+for n in 40 41 57 74; do
+  rc=0; "$B/hwtrace" "$OUT/trace.gone$n.txt" --gone $n >/dev/null 2>&1 || rc=$?
+  if [ $rc != 0 ] || grep -q '^CRASH' "$OUT/trace.gone$n.txt"; then
+    echo "hwtrace: the driver crashed with the card gone after $n register accesses (rc $rc): $(grep -m1 '^CRASH' "$OUT/trace.gone$n.txt")" >&2; exit 1
+  fi
+done
+"$B/hwtrace" "$OUT/trace.notgone.txt" --gone 100000 >/dev/null 2>&1 && grep -q '^CHECK up 1 ' "$OUT/trace.notgone.txt" || { echo "hwtrace: a card that stays on the bus no longer comes up" >&2; exit 1; }
+echo "hwtrace: card gone during ring setup: no crash at 4 points; a card that stays: up"
+
 # Fault injection. Every allocation, wait and firmware reply of the bring-up fails once, and from every 7th register access
 # on the card is gone (every read all ones). A case passes when the driver stops and says so, recovers, notices, or is in
 # fault-accepted.txt with a reason. "--stride 1" runs every gone point and also checks the list for stale entries (about four minutes); this run takes about 90 s.

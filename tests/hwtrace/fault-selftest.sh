@@ -45,14 +45,12 @@ run_case() {
     fi
 }
 
-# the real list without the entry for the open defect
-grep -v '^gone | \* => in WTLWireless::rxArm < WTLWireless::ringReset < \*' "$HW/fault-accepted.txt" > "$OUT/without-ringreset.txt"
-
 run_case control MtkRegs.cpp - -
 run_case harmless WTLWireless.cpp 's/W1 BAR0 mapped/W1 BAR0 is mapped/' -
 run_case leak MtkDma.cpp '/bmd->prepare() != kIOReturnSuccess/,/return 2;/s/OSSafeReleaseNULL(bmd);/bmd = nullptr;/' leak-
 # stop() clears GLO_CFG DMA enable and so does quiesce(); a driver that forgets both leaves DMA running after stop
 run_case dma-left-on WTLWireless.cpp 's/rawWrite(0xd4208, rawRead(0xd4208) \& ~0x5u);/rawWrite(0xd4208, rawRead(0xd4208) \& ~0x0u);/' dma-on-after-stop "$HW/fault-accepted.txt" 20 'MtkFw.cpp|s/rawWrite(WFDMA0_GLO_CFG, rawRead(WFDMA0_GLO_CFG) \& ~(GLO_TX_DMA_EN | GLO_RX_DMA_EN));/rawWrite(WFDMA0_GLO_CFG, rawRead(WFDMA0_GLO_CFG));/'
 run_case endless-poll MtkRegs.cpp 's/} while (timeout-- > 0);/} while (1);/' 'RUNAWAY'
-run_case ringreset-open MtkRegs.cpp - CRASH "$OUT/without-ringreset.txt"
+# ringReset used to take the ring index back from the card; a card that is gone reads 0xffff there and rxArm wrote at it
+run_case ringreset-trusts-register MtkFw.cpp 's/r.head = r.tail = idx < r.n ? (uint16_t)idx : 0;/r.head = r.tail = (uint16_t)idx;/' CRASH
 [ $fail = 0 ] && echo "fault-selftest: all fixtures behave" || { echo "fault-selftest: FAILED" >&2; exit 1; }

@@ -14,9 +14,10 @@ scripts under `tests/`); the tools that need macOS were not compiled there.
   can take the card off the bus from every register access on (2217 points). A run passes when the driver stops and says so,
   recovers, or leaves a trace; a crash, a hang, a leaked object or DMA block and DMA left enabled after `stop()` fail it.
   Cases that are accepted are in `tests/hwtrace/fault-accepted.txt`, each with its reason. `run.sh` runs the sweep (about 90 s).
-- The sweep found one defect, not fixed on this branch: when the card is gone during `hwStart` or `reload`, `ringReset` takes
-  `0xffff` as the ring index from the dma_idx register and `rxArm` writes descriptors at that index, far outside the ring.
-  Reproduce with `hwtrace out.txt --gone 40`. The list has an entry for it that comes out with the fix.
+- The sweep found one defect, fixed in the core below: when the card is gone during `hwStart` or `reload`, `ringReset` took
+  `0xffff` as the ring index from the dma_idx register and `rxArm` wrote descriptors at that index, far outside the ring.
+  `run.sh` runs the card gone at four points of the ring setup, and `fault-selftest.sh` puts the old line back and requires
+  the crash.
 - `tests/hwtrace/chips.sh` checks every row of the chip table (unique IDs, firmware blobs, fixed map, RX rings and interrupt
   bits, prefetch table, reset path, capabilities).
 - `fault-selftest.sh` and `chips-selftest.sh` give a copy of the sources one deliberate defect and require that it is caught.
@@ -56,6 +57,9 @@ scripts under `tests/`); the tools that need macOS were not compiled there.
 - Core: the kernel log names the failing firmware step and the answer: patch semaphore answer, section, init, finish and
   release results, the RAM download result, and the driver-own tries before the firmware.
 - Core: quiesce reads the interrupt mask registers back after clearing them, before it asks for driver own.
+- Core: `ringReset` no longer takes the ring index from the dma_idx register without a check: a card that is gone reads `0xffff`
+  there, and `rxArm` wrote descriptors at that index, far outside the ring. An index outside the ring is now 0. No other place
+  in the core or the Bluetooth loader uses a register value as an index. Not run on hardware.
 - `tests/hwtrace --checks` runs unit checks on the live core (also inside the scenario that the fault sweep uses), and
   `tests/run.sh` checks the plist and that the Makefile and `Info.plist` carry the same version. The README covers `MtkW6Csa*`,
   `MtkW2Gkey` and `MtkW6Pass`.

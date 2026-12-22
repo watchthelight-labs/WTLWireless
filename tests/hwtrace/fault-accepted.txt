@@ -29,7 +29,3 @@ err | legacy cid 0x02 @* | UP_SILENT | FW_START_REQ: status not read, see the no
 wait | ownership handshake to firmware @reload* | UP_SILENT | the second try succeeds and reload does not publish the try count.
 wait | ownership handshake to driver @reload* | UP_SILENT | the second try succeeds and reload does not publish the try count.
 wait | ownership handshake to driver @shutdown* | UP_SILENT | the second try succeeds and shutdown has nothing to publish.
-# Open defect, reported with a reproducer (hwtrace out.txt --gone 40). ringReset takes the ring index back from the card
-# (rawRead of dma_idx), and a card that has dropped off the bus reads 0xffff there. rxArm then writes descriptor 0xffff of a
-# ring that has a few hundred. These entries come out when ringReset stops trusting the register.
-gone | * => in WTLWireless::rxArm < WTLWireless::ringReset < * | CRASH,crash | OPEN DEFECT: r.head = r.tail = (uint16_t)rawRead(r.regs + 12) is 0xffff when the card is gone, and rxArm writes descriptors at that index; it is a write far outside the ring, the guard page of the harness turns it into SIGSEGV.
