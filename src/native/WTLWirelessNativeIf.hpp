@@ -119,7 +119,7 @@ private:
     uint8_t scanSsid[32] = {};
     struct mtk_bss_info *bssSnap = nullptr;  // kBssSnap entries, filled under the core gate
     uint8_t *beaconMsg = nullptr;            // kBeaconHeader + MTK_BSS_IE_MAX
-    static const uint32_t kBssSnap = 128, kBeaconHeader = mtkabi::kBeaconHeaderMax, kScanTimeoutPolls = 2500;   // 25 s at the 10 ms poll
+    static const uint32_t kBssSnap = 128, kBeaconHeader = mtkabi::kBeaconHeaderMax, kScanTimeoutPolls = 2500;   // 25 s while the data path is on (poll every 10 ms); 125 s with it off (every 50 ms)
     void serviceScan();
     void deliverScanResults();
     void postEvent(uint32_t code, void *data, unsigned long length);
@@ -155,7 +155,7 @@ private:
     uint32_t assocTraced = 0, linkStatusTraced = 0, linkStateTraced = 0, bssInfoTraced = 0, extBssTraced = 0, miscTraced = 0;
     struct mtk_status *statusBuf = nullptr;  // filled under the core gate by gatedStatus
     struct mtk_bss_info *curBss = nullptr;   // the associated BSS, looked up in the cache by gatedFindBss
-    static const uint32_t kJoinTimeoutPolls = 3000;   // 30 s at the 10 ms poll
+    static const uint32_t kJoinTimeoutPolls = 3000;   // 30 s while the data path is on; 150 s with it off, as for the scan
     void serviceJoin();
     void finishJoin(bool ok, const uint8_t bssid[6]);
     void postLinkStatus(const uint8_t bssid[6], bool up, uint32_t reason);

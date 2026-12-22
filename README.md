@@ -175,6 +175,7 @@ The MT7925 has two things `bluetoothd` on macOS Tahoe does not expect (an LE con
 - With the Wi-Fi menu: no AirDrop, Sidecar or Continuity Camera (there is no AWDL interface, [#8](https://github.com/watchthelight-labs/WTLWireless/issues/8)). The captive-portal flow is macOS's own: on a portal network the Captive Network Assistant opens and the interface is ranked "Never" until you log in, as on a real Mac.
 - It can't join WPA3-SAE only, WPA2 with PSK-SHA256 only, networks that require management frame protection, WPA (TKIP pairwise) or enterprise (802.1X) networks. `mtkwifi list` marks these.
 - No roaming between access points of one network. No HE (802.11ax) or EHT; the association is VHT at 80 MHz.
+- Switching Wi-Fi off in the menu is only recorded (`MtkNativeTrace` shows `setPOWER=0 (recorded only)`); the radio stays on.
 - No sleep and wake handling, for Wi-Fi or Bluetooth. The laptop this runs on has sleep disabled. At power off and restart the Bluetooth loader turns the function off so the next boot starts clean.
 - Three firmware command timeouts in a row stop the driver until a reboot.
 - RX is polled every millisecond from a timer, not driven by the interrupt.
@@ -313,7 +314,7 @@ Set in the core's `Info.plist` (`WTLWireless.kext/Contents/Info.plist`) under th
 
 `ioreg -r -c WTLWirelessNative -l -w0` holds the state of the Wi-Fi menu part: `MtkNativeTrace` (what happened, in order),
 `MtkNativeCalls` (every request the Family made, by slot or ioctl code, and every event we posted), `MtkNativeScan`,
-`MtkNativeJoin`, `MtkNativeMacFollow`, the data path counters `MtkNativeTx` / `MtkNativeRx`, and `MtkNativeAbi`. For
+`MtkNativeJoin`, `MtkNativeMacFollow`, the data path counters `MtkNativeTx` / `MtkNativeRx`, and `MtkNativeAbi`. The traces hold the BSSID of the access point and this machine's Wi-Fi address, never the network name, packet bytes or keys. For
 the Family's own view: `log show --last 5m --info --predicate 'process == "airportd" OR process == "kernel"' | grep -E
 'IOC DEBUG|AUTO-JOIN'`. `docs/NOTES-NATIVE.md` is the lab notebook: what each version found in Apple's binaries.
 
