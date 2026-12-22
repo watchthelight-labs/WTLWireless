@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+# <wtl> project: wtlwireless | file: tests/native/native_static_test.py | author: watchthelight </wtl>
+# SPDX-License-Identifier: ISC
+# Static checks of the native front end. The kext cannot be linked or run on the host, so these read the sources:
+#   1. every override that abi/<build>/iface_stubs.inc declares has exactly one definition for that build (generated stub or
+#      hand-written), counting the #if MTK_ABI_SEQUOIA blocks the way the compiler does (genhdr.py does not).
+# Each check also runs on a small good and a small bad sample, to show that it stays quiet on correct code.
+import os, re, sys
+
+ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
+fails = 0
+
+def check(name, ok, detail=''):
+    global fails
+    print('%s %s%s' % ('ok  ' if ok else 'FAIL', name, (': ' + detail) if detail and not ok else ''))
+    if not ok:
+        fails += 1
+
+def preprocess(text, sequoia):
+    """Keep the lines the compiler would see: #if [!]defined(MTK_ABI_SEQUOIA) / #else / #endif, nested."""
+    out, stack = [], []   # stack of (this branch is live, the parent is live)
+    for line in text.split('\n'):
+        s = line.strip()
+        m = re.match(r'#\s*if\s+(!?)\s*defined\(MTK_ABI_SEQUOIA\)', s)
+        parent = all(a for a, _ in stack)
+        if m:
+            live = sequoia != bool(m.group(1))
+            stack.append((live, parent))
+            continue
+        if re.match(r'#\s*else\b', s) and stack:
+            live, p = stack[-1]
+            stack[-1] = (not live, p)
+            continue
+        if re.match(r'#\s*endif\b', s) and stack:
+            stack.pop()
+            continue
+        if all(a for a, _ in stack):
+            out.append(line)
+    return '\n'.join(out)
+
+def declared_and_generated(inc):
+    decls = re.search(r'#ifdef MTK_IFACE_DECLS\n(.*?)\n#endif', inc, re.S).group(1)
+    defs = re.search(r'#ifdef MTK_IFACE_DEFS\n(.*?)\n#endif', inc, re.S).group(1)
+    names = re.findall(r'^\s+[\w:<>*& ]+?\b(\w+)\(.*\)\s*override;', decls, re.M)
+    gen = re.findall(r'WTLWirelessNativeIf::(\w+)\(', defs)
+    return names, gen
+
+def hand_written(sources, sequoia):
+    got = []
+    for t in sources:
+        got += re.findall(r'^(?:[\w:<>*&]+[ \t]+)+WTLWirelessNativeIf::(\w+)\(', preprocess(t, sequoia), re.M)
+    return got
+
+def undefined_overrides(inc, sources, sequoia):
+    names, gen = declared_and_generated(inc)
+    have = gen + hand_written(sources, sequoia)
+    return [n for n in names if have.count(n) != 1]
+
+
+def main():
+    nat = os.path.join(ROOT, 'src', 'native')
+    sources = [open(os.path.join(nat, f), encoding='utf-8').read() for f in sorted(os.listdir(nat)) if f.endswith('.cpp')]
+    req = open(os.path.join(nat, 'WTLWirelessNativeReq.cpp'), encoding='utf-8').read()
+
+    # 1. definitions
+    inc_t = 'x\n#ifdef MTK_IFACE_DECLS\n    IOReturn getA(int* a1) override;\n    IOReturn getB(int* a1) override;\n#endif\n#ifdef MTK_IFACE_DEFS\nIOReturn WTLWirelessNativeIf::getA(int*) { return 0; }\n#endif\n'
+    hw = '#if defined(MTK_ABI_SEQUOIA)\nIOReturn WTLWirelessNativeIf::getB(int *d) {\n    return 0;\n}\n#endif\n'
+    check('sample: getB only on Sequoia is missing on Tahoe', undefined_overrides(inc_t, [hw], False) == ['getB'])
+    check('sample: getB only on Sequoia is fine on Sequoia', undefined_overrides(inc_t, [hw], True) == [])
+    check('sample: duplicate definition is caught', undefined_overrides(inc_t, [hw, hw.replace('#if defined', '#if !defined')], True) == [] and
+          undefined_overrides(inc_t, [hw.replace('#if defined(MTK_ABI_SEQUOIA)', '').replace('#endif', ''), hw], True) == ['getB'])
+    abi_dir = os.path.join(ROOT, 'abi')
+    for b in sorted(os.listdir(abi_dir)):
+        inc = open(os.path.join(abi_dir, b, 'iface_stubs.inc'), encoding='utf-8').read()
+        bad = undefined_overrides(inc, sources, b.startswith('24'))
+        check('abi/%s: every declared override has one definition' % b, not bad, ', '.join(bad))
+
+    return fails
+
+if __name__ == '__main__':
+    sys.exit(1 if main() else 0)
