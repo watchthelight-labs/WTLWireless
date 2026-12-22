@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 // See MtkCrypto.h. Adapted from itl_wpa.cpp of itlmt7925 (github.com/thanhnndev/ga403wm-hackintosh, commit 8f0ff67),
 // Copyright (c) 2026 thanhnndev and contributors, The Clear BSD License (full notice in MtkCrypto.h).
-// Checked by tests/mtk_crypto_test.c against FIPS 180 (SHA-1), RFC 2202 (HMAC-SHA1), RFC 6070 (PBKDF2),
+// Checked by tests/mtk_wpa_test.c against FIPS 180 (SHA-1), RFC 2202 (HMAC-SHA1), RFC 6070 (PBKDF2),
 // IEEE 802.11-2020 Annex J (PSK and PRF vectors), FIPS 197 (AES-128) and RFC 3394 (key wrap).
 
 #include "MtkCrypto.h"

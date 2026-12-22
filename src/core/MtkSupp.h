@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: ISC AND BSD-3-Clause-Clear
 // WPA2-PSK (RSN, AKM 00-0F-AC:2, CCMP, EAPOL-Key descriptor version 2) supplicant state machine: the 4-way
 // handshake and the group key handshake, with no OS calls. The kext glue (MtkSec.cpp) feeds it received
-// EAPOL-Key frames and gives it callbacks to send EAPOL and to install keys; tests/mtk_supp_test.c drives it
+// EAPOL-Key frames and gives it callbacks to send EAPOL and to install keys; tests/mtk_wpa_test.c drives it
 // against a simulated authenticator.
 //
 // Frame handling started from m3Handshake in itlmt7925 (github.com/thanhnndev/ga403wm-hackintosh,
@@ -63,7 +63,7 @@ enum mtk_supp_state { MTK_SUPP_IDLE = 0, MTK_SUPP_WAIT_M1, MTK_SUPP_WAIT_M3, MTK
 // Results of mtk_supp_rx
 enum {
     MTK_SUPP_OK_M2 = 1,         // message 1 answered with message 2
-    MTK_SUPP_OK_DONE = 2,       // message 3 verified, message 4 sent, keys installed (or already installed)
+    MTK_SUPP_OK_DONE = 2,       // message 3 verified, message 4 sent, keys handed to the install callback (or already handed over)
     MTK_SUPP_OK_GTK = 3,        // group key handshake done
     MTK_SUPP_DROP = 0,          // not for us / unexpected in this state (ignored)
     MTK_SUPP_ERR_FORMAT = -1,
