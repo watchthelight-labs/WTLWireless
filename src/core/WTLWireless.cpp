@@ -109,7 +109,7 @@ bool WTLWireless::start(IOService *provider) {
     // IONetworkingFamily takes the interface's IOBuiltin from the controller's provider, which is now this
     // core and no longer the PCI device: carry the device's "built-in" over so en1 stays built-in
     if (OSObject *builtin = pci->getProperty("built-in")) setProperty("built-in", builtin);
-    // open networks the connection manager may join by itself (SSID prefixes); none = never
+    // open networks the connection manager may join by itself (exact names); none = never
     if (OSArray *list = OSDynamicCast(OSArray, getProperty("MtkAutoOpenSsids"))) {
         for (unsigned i = 0; i < list->getCount() && nAutoOpenSsids < 4; i++) {
             OSString *s = OSDynamicCast(OSString, list->getObject(i));

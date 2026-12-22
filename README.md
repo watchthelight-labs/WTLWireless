@@ -300,7 +300,7 @@ Set in the core's `Info.plist` (`WTLWireless.kext/Contents/Info.plist`) under th
 
 | Property | Default | Effect |
 |---|---|---|
-| `MtkAutoOpenSsids` | `Boingo 5GHz`, `Boingo` | Open networks the driver joins by itself when nothing is saved or asked for (exact names, 20 s after the first scan). Put your café's name here, or empty the list. |
+| `MtkAutoOpenSsids` | empty | Open networks the driver joins by itself when nothing is saved or asked for (exact names, up to four, 20 s after the first scan). Empty means it never joins an open network on its own. To use it, add one `<string>` per name inside the `MtkAutoOpenSsids` array of the personality, for example `<string>My Cafe</string>`, then rebuild or edit the copy inside the kext. Earlier builds shipped two public hotspot names in this list; if you relied on that, add them yourself. |
 | `MtkPower` | true | Send the firmware's country limit tables and per-rate TX power limits (US, indoor). Off means the firmware's conservative default power. |
 | `MtkRxBa`, `MtkTxBa` | true | Block ack in each direction. Off declines ADDBA requests (slower, as in 0.6.x). |
 | `MtkHt` | true | HT/VHT association. Off joins with legacy rates only. |

@@ -25,6 +25,14 @@ clang -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-r
 "$OUT/mtk_wpa_test" | tee "$OUT/result.txt"
 python3 -I oracle.py > "$OUT/oracle.txt"
 bad=0
+# the shipped plist joins no open network by itself: the list is empty until the user adds a name
+python3 -I - ../src/core/Info.plist <<'PYEOF' || { echo "FAIL plist: MtkAutoOpenSsids is not empty"; bad=1; }
+import plistlib, sys
+p = plistlib.load(open(sys.argv[1], "rb"))
+lists = [v["MtkAutoOpenSsids"] for v in p["IOKitPersonalities"].values() if "MtkAutoOpenSsids" in v]
+sys.exit(0 if lists and all(l == [] for l in lists) else 1)
+PYEOF
+[ $bad = 0 ] && echo "ok   plist: no open network is joined by default"
 while read -r name val; do
   got=$(sed -n "s/^oracle-check $name //p" "$OUT/result.txt")
   if [ "$got" = "$val" ]; then echo "ok   oracle $name"; else echo "FAIL oracle $name: C $got, Python $val"; bad=1; fi
