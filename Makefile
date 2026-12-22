@@ -80,6 +80,7 @@ test:
 	bash tests/hwtrace/run.sh
 	bash tests/tools/run.sh
 	bash tests/report/run.sh
+	bash tests/bt/run.sh
 
 clean:
 	rm -rf out

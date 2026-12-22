@@ -83,7 +83,7 @@ scripts under `tests/`); the tools that need macOS were not compiled there.
 - Docs: the sleep protection write is described as unverified (no matching Linux change found; mt76 names the bit
   `SLPPROT_EN`), and the poll timeouts, Wi-Fi off in the menu and the trace contents as they behave.
 - Tests: `tests/native` static checks, the `tests/bt` plist id check and a host harness for the Bluetooth loader (builds on
-  Windows and Linux).
+  Windows and Linux). `make test`, the workflow and the README list `tests/bt/run.sh` with the others.
 
 ## 0.15.5 (2026-11-26): 5.9 GHz power limits, firmware command status
 

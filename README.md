@@ -407,6 +407,7 @@ bash tests/native/run.sh      # channel encoding test of the Wi-Fi menu part
 bash tests/hwtrace/run.sh     # runs the bring-up against a fake MT7925 and records what the driver does to it
 bash tests/tools/run.sh       # firmware pins, the symbol check pattern, UTF-8 names of mtkwifi
 bash tests/report/run.sh      # mtk-report.sh against a fake Mac: nothing private may reach the archive
+bash tests/bt/run.sh          # USB ids in the Bluetooth Info.plist, and the Bluetooth loader against a scripted chip
 tools/bundle/make-bundle.sh   # the release zip from out/
 ```
 
@@ -472,7 +473,7 @@ The long version, with the threading rules, why RX is polled and the warm-reboot
 | `tools/kcabi/` | dumps a build's kernel ABI and generates the headers |
 | `tools/bundle/`, `tools/recovery/` | the release zip and its Recovery folder |
 | `tests/` | host tests and the Python oracle for the WPA2 code; `tests/native/` for the channel encoding |
-| `tests/tools/`, `tests/report/` | host tests for the helper scripts and for the redaction of the report archive |
+| `tests/tools/`, `tests/report/`, `tests/bt/` | host tests for the helper scripts, for the redaction of the report archive and for the Bluetooth loader |
 | `tests/hwtrace/` | host harness: the real driver sources against a fake MT7925; `compare.sh <tag>` shows whether a change alters any register access or firmware command |
 
 ## Credits
