@@ -116,6 +116,7 @@ private:
     bool pciFlr();
     bool wfsysReset();
     void aspmOff();
+    void aspmNote();
     void quiesce(const char *why);
     int reload(const char *why);
     int ringAlloc(MtkRing &r, bool rx, uint16_t idx, uint16_t n, uint32_t bufSize);
@@ -373,6 +374,7 @@ private:
     uint32_t mgmtLen = 0;
     volatile bool rocGrant = false;
     uint8_t rocStatus = 0xff, rocTok = 0;
+    bool aspmOn = false;                       // Link Control enables L0s or L1 (read once at attach)
     bool linkUp = false;                       // associated (802.11)
     bool portOpen = false;                     // data allowed: open network, or WPA2 keys installed
     bool joinedOnce = false;

@@ -516,6 +516,19 @@ void WTLWireless::aspmOff() {
     setNum("MtkPcieLinkCtlAfter", pci->configRead16(cap + 0x10), 16);
 }
 
+// Link Control of this device, for every chip: whether L0s or L1 is enabled when the driver takes over. When it is, drvOwn
+// waits 3 ms after each CLR_OWN, as mt76 does when ASPM is supported (d53ab629cff5, MediaTek). mt76 also counts ASPM
+// enabled on the parent bridge; only this device is read here.
+void WTLWireless::aspmNote() {
+    aspmOn = false;
+    uint8_t cap = 0;
+    if (!pci->findPCICapability(kIOPCIPCIExpressCapability, &cap) || !cap) return;
+    uint16_t lc = pci->configRead16(cap + 0x10);
+    aspmOn = (lc & 0x3) != 0;
+    setNum("MtkPcieLinkCtl", lc, 16);
+    IOLog("WTLWireless: PCIe Link Control 0x%04x (ASPM L0s %s, L1 %s)\n", lc, (lc & 1) ? "on" : "off", (lc & 2) ? "on" : "off");
+}
+
 // PCIe function level reset, the last resort when WFSYS reset did not bring the chip back. Config space (BARs, MSI)
 // is saved and restored around it by IOPCIFamily, as for sleep. false when the card does not offer FLR.
 bool WTLWireless::pciFlr() {

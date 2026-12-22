@@ -52,6 +52,7 @@ int WTLWireless::fwOwn() {
 int WTLWireless::drvOwn() {
     for (int i = 0; i < MT792x_DRV_OWN_RETRY_COUNT; i++) {
         wr(MT_CONN_ON_LPCTL, PCIE_LPCR_HOST_CLR_OWN);
+        if (aspmOn) IOSleep(3);                 // let the low power engine finish before polling (mt76 d53ab629cff5: 2 to 3 ms)
         if (pollMsec(MT_CONN_ON_LPCTL, PCIE_LPCR_HOST_OWN_SYNC, 0, 50, 1))
             return i + 1;
     }
@@ -196,6 +197,7 @@ bool WTLWireless::start(IOService *provider) {
         setProperty("MtkChipOptIn", true);
     }
     if (chip->quirks & MTK_Q_ASPM_OFF) aspmOff();
+    aspmNote();
 
     setNum("MtkPciCommandBefore", pci->configRead16(kIOPCIConfigCommand), 16);
     pci->setMemoryEnable(true);

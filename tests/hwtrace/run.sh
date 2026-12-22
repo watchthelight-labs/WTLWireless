@@ -70,6 +70,21 @@ echo "hwtrace: MT7927 (14c3:7927) without mtk7927=1: report only, no hardware ac
 "$B/hwtrace" "$OUT/trace.7927two.txt" --pcidev 7927 --chip 7927 --bootarg mtk7927=2
 [ "$(grep -c -v '^PHASE \|^STEP \|^RESULT ' "$OUT/trace.7927two.txt" || true)" = 0 ] || { echo "hwtrace: mtk7927=2 touched the card" >&2; exit 1; }
 
+# ASPM on (Link Control 0x0003): every driver-own request (CLR_OWN to LPCTL) is followed by a 3 ms wait, as mt76 d53ab629cff5
+# does when ASPM is supported. Nothing else changes. Without the capability, or with ASPM off, there is no wait.
+"$B/hwtrace" "$OUT/trace.aspm.txt" --lnkctl 3 --props
+"$B/hwtrace" "$OUT/trace.aspmoff.txt" --lnkctl 0 --props
+n=$(grep -c '^W 0x0e0010 0x00000002$' "$OUT/trace.txt" || true)
+a=$(grep -c '^SLEEP 3ms$' "$OUT/trace.aspm.txt" || true)
+k=$(grep -A1 '^W 0x0e0010 0x00000002$' "$OUT/trace.aspm.txt" | grep -c '^SLEEP 3ms$' || true)
+if [ "$n" -lt 1 ] || [ "$a" != "$n" ] || [ "$k" != "$n" ] || grep -q '^SLEEP 3ms$' "$OUT/trace.txt" "$OUT/trace.aspmoff.txt" \
+   || ! grep -q '^PROP MtkPcieLinkCtl 3$' "$OUT/trace.aspm.txt" || ! grep -q '^PROP MtkPcieLinkCtl 0$' "$OUT/trace.aspmoff.txt"; then
+  echo "hwtrace: ASPM wait after CLR_OWN: $a waits for $n requests ($k directly after one), or no Link Control property" >&2; exit 1
+fi
+grep -v '^SLEEP 3ms$\|^PROP ' "$OUT/trace.aspm.txt" | cmp -s - "$OUT/trace.txt" || { echo "hwtrace: ASPM on changed more than the wait" >&2; exit 1; }
+grep -v '^PROP ' "$OUT/trace.aspmoff.txt" | cmp -s - "$OUT/trace.txt" || { echo "hwtrace: ASPM off changed the MT7925 trace" >&2; exit 1; }
+echo "hwtrace: ASPM on: $n driver-own requests, each followed by 3 ms; ASPM off and no capability: unchanged"
+
 # the boot-arg changes nothing for an MT7925
 "$B/hwtrace" "$OUT/trace.7925arg.txt" --bootarg mtk7927=1
 cmp -s "$OUT/trace.txt" "$OUT/trace.7925arg.txt" || { echo "hwtrace: mtk7927=1 changed the MT7925 trace" >&2; exit 1; }
