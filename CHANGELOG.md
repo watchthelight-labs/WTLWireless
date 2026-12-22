@@ -11,7 +11,7 @@ scripts under `tests/`); the tools that need macOS were not compiled there.
 - `tests/hwtrace` reports waits that do not finish, keeps long trace lines whole, stops a hung run after 120 s, and checks
   every 32-bit DMA request in the source. Its usage line lists all options. `selftest.sh` runs with GNU sed.
 - `tests/hwtrace` can fail every allocation, wait and firmware reply of the bring-up once (1134 places, one run each), and
-  can take the card off the bus from every register access on (2217 points). A run passes when the driver stops and says so,
+  can take the card off the bus from every register access on (2218 points). A run passes when the driver stops and says so,
   recovers, or leaves a trace; a crash, a hang, a leaked object or DMA block and DMA left enabled after `stop()` fail it.
   Cases that are accepted are in `tests/hwtrace/fault-accepted.txt`, each with its reason. `run.sh` runs the sweep (about 90 s).
 - The sweep found one defect, not fixed on this branch: when the card is gone during `hwStart` or `reload`, `ringReset` takes
@@ -30,6 +30,7 @@ scripts under `tests/`); the tools that need macOS were not compiled there.
 - `mtkwifi` prints UTF-8 network names, removes its temp file after a failed save, refuses a key file that is not root-owned or
   is group or other accessible, and shows `rx_pn_replays` in status. The README lists the `pmk` command.
 - `make test` and a new GitHub workflow run all host tests.
+  `tests/tools` fails when a `tests/*/run.sh` is missing from `make test`, the workflow or the README.
 
 ## 0.15.5 (2026-11-26): 5.9 GHz power limits, firmware command status
 
