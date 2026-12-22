@@ -63,6 +63,7 @@ native front ends and the user client (IOKit networking, not compiled), interrup
 timing and the real tick rate. Registry properties are not part of the default trace.
 The DMA mapper is not modelled: the shims ignore the address width and the physical mask the driver asks for. `run.sh` checks
 the two numbers in `MtkDma.cpp` instead (32 bit address space, physical mask below 4 GB), as text in the source.
+The user client is checked as text as well: `call()` in `MtkUserClient.cpp` may name the core pointer once, because `stop()` clears it.
 
 ## Where the model guesses
 

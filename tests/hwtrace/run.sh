@@ -71,6 +71,17 @@ if grep -q '^UNEXPECTED\|^CRASH\|^CHECK FAIL' "$OUT/trace.fenative.txt" "$OUT/tr
 fi
 echo "hwtrace: stop() waits for a running front end fallback: 600 steps of 100 ms at most, none when it is idle"
 
+# The user client reads the core pointer once: stop() clears it while a call runs. In call() the word "core" may appear
+# once (the copy); a second use is the old race. Source check, the user client is not part of the harness.
+uc_reads() { awk '/^IOReturn WTLWirelessUserClient::call\(/ { on = 1 } on { sub(/\/\/.*/, ""); print } on && /^}/ { exit }' "$1" | grep -ow core | wc -l | tr -d ' '; }
+UC="$MAIN/src/core/MtkUserClient.cpp"
+[ -f "$UC" ] || { echo "hwtrace: MtkUserClient.cpp not found" >&2; exit 1; }
+sed 's/wl->runAction(&WTLWireless::gatedUserCall, c,/wl->runAction(\&WTLWireless::gatedUserCall, core,/' "$UC" > "$OUT/MtkUserClient.second-read.cpp"
+cmp -s "$UC" "$OUT/MtkUserClient.second-read.cpp" && { echo "hwtrace: the user client test case changed nothing" >&2; exit 1; }
+[ "$(uc_reads "$UC")" = 1 ] || { echo "hwtrace: the user client call() reads the core pointer $(uc_reads "$UC") times, want 1" >&2; exit 1; }
+[ "$(uc_reads "$OUT/MtkUserClient.second-read.cpp")" = 1 ] && { echo "hwtrace: the core pointer check did not see a second read" >&2; exit 1; }
+echo "hwtrace: user client call() reads the core pointer once"
+
 # a card without a chip table row (an ID no row lists) must not be touched at all.
 # 0x7000 is in no MediaTek mt76 PCI ID table (checked against Linux v6.18 and master), so a future row for a real
 # card (7961, 7922, 0608, 0616, 7920) cannot turn this check into a different one.
