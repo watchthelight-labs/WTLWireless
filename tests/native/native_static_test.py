@@ -4,6 +4,7 @@
 # Static checks of the native front end. The kext cannot be linked or run on the host, so these read the sources:
 #   1. every override that abi/<build>/iface_stubs.inc declares has exactly one definition for that build (generated stub or
 #      hand-written), counting the #if MTK_ABI_SEQUOIA blocks the way the compiler does (genhdr.py does not).
+#   2. the candidate list bytes of the association request are only read when candidates are switched on;
 #   3. setWCL_ASSOCIATE clears the join state before it starts the core's join, so a fast result is not lost.
 # Each check also runs on a small good and a small bad sample, to show that it stays quiet on correct code.
 import os, re, sys
@@ -57,6 +58,16 @@ def undefined_overrides(inc, sources, sequoia):
     have = gen + hand_written(sources, sequoia)
     return [n for n in names if have.count(n) != 1]
 
+def candidate_reads_unguarded(src):
+    """Statements that read the candidate list bytes b[0x22x] without 'useCandidate' in the same statement."""
+    bad = []
+    for m in re.finditer(r'\bb\[0x2[0-9a-f]{2}\]', src):
+        start = max(src.rfind(';', 0, m.start()), src.rfind('}', 0, m.start()), src.rfind('{', 0, m.start()))
+        end = src.find(';', m.end())
+        if 'useCandidate' not in src[start + 1:end]:
+            bad.append(src[start + 1:end].strip()[:60])
+    return bad
+
 def join_state_after_core_join(src):
     """True when setWCL_ASSOCIATE resets joinDone only after it started the core join."""
     body = src[src.index('::setWCL_ASSOCIATE('):]
@@ -95,6 +106,14 @@ def main():
         inc = open(os.path.join(abi_dir, b, 'iface_stubs.inc'), encoding='utf-8').read()
         bad = undefined_overrides(inc, sources, b.startswith('24'))
         check('abi/%s: every declared override has one definition' % b, not bad, ', '.join(bad))
+
+    # 2. candidate list bytes
+    good = 'if (useCandidate && assocTraced < 8) nativeTrace(ctl, "x", b[0x222], b[0x223]);'
+    bad = 'if (assocTraced < 8) nativeTrace(ctl, "x",\n  b[0x222], b[0x223]);'
+    check('sample: guarded candidate bytes are fine', not candidate_reads_unguarded(good))
+    check('sample: unguarded candidate bytes are caught', len(candidate_reads_unguarded(bad)) == 2)
+    check('src/native: candidate list bytes are read only when candidates are on', not candidate_reads_unguarded(req),
+          '; '.join(candidate_reads_unguarded(req)))
 
     # 3. join state
     ok_s = '::setWCL_ASSOCIATE(x) {\n  joinDone = false;\n  runAction(gatedJoin, a);\n}\n'

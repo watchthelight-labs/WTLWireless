@@ -493,9 +493,10 @@ IOReturn WTLWirelessNativeIf::setWCL_ASSOCIATE(apple80211AssocCandidates *d) {
         memcpy(p.bssid, b + 0x21c, 6);
         if ((p.bssid[0] & 1) || !(p.bssid[0] | p.bssid[1] | p.bssid[2] | p.bssid[3] | p.bssid[4] | p.bssid[5])) bzero(p.bssid, 6);
     }
-    if (assocTraced < 8) nativeTrace(ctl, "assoc:candidates %u bssid %02x:%02x:%02x:%02x:%02x:%02x rest %02x%02x%02x%02x%02x%02x %02x%02x%02x%02x%02x%02x",
-                                     nCand, p.bssid[0], p.bssid[1], p.bssid[2], p.bssid[3], p.bssid[4], p.bssid[5],
-                                     b[0x222], b[0x223], b[0x224], b[0x225], b[0x226], b[0x227], b[0x228], b[0x229], b[0x22a], b[0x22b], b[0x22c], b[0x22d]);
+    if (useCandidate && assocTraced < 8)   // the bytes past +0x214 are only read when candidates are on (unverified on Sequoia)
+        nativeTrace(ctl, "assoc:candidates %u bssid %02x:%02x:%02x:%02x:%02x:%02x rest %02x%02x%02x%02x%02x%02x %02x%02x%02x%02x%02x%02x",
+                    nCand, p.bssid[0], p.bssid[1], p.bssid[2], p.bssid[3], p.bssid[4], p.bssid[5],
+                    b[0x222], b[0x223], b[0x224], b[0x225], b[0x226], b[0x227], b[0x228], b[0x229], b[0x22a], b[0x22b], b[0x22c], b[0x22d]);
     int rc = -2;
     IOLockLock(lock);
     bool oldDone = joinDone;
