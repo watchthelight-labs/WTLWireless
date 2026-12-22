@@ -3,7 +3,7 @@
 // usage: hwtrace <trace.txt> [--cov <functions.txt>] [--props] [--pcidev hex] [--ops6] [--oldset]
 //        [--chip 7925|7927] [--chipid hex] [--lnkctl hex] [--semget n] [--log] [--bootarg key=value] [--checks]
 //        [--maxticks n] [--longline]
-//        hwtrace --faults | --fault <kind> <n> | --gone <n> | --sweep <accepted.txt> [options as above]   (fault.cpp)
+//        hwtrace <trace.txt> --fault <kind> <n> | --gone <n>   |   hwtrace <trace.txt> --sweep <accepted.txt> [--list] [--stride n]   (fault.cpp)
 
 #include "model.h"
 #include "fault.h"
