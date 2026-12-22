@@ -121,7 +121,8 @@ void WTLWireless::txBaRequest() {
     put16(r + 31, (uint16_t)(txBaSsn << 4));
     txMgmt(r, sizeof(r), 13, 1, 2);             // AC_BE queue, TXD TID = MT_TX_ADDBA (mt7925_mac_write_txwi_80211)
     txBaState = 1;
-    txBaRequests++;
+    txBaRequests++;                                                    // lifetime, for the diagnostics
+    txBaTries++;                                                       // this link, the gate in tick()
     txBaNextTick = ticks + 2000;                                       // no answer in 2 s: ask again
 }
 

@@ -670,6 +670,7 @@ void WTLWireless::joinTeardown(uint16_t reason) {
     freePkts(amsduHead);
     amsduHead = amsduTail = nullptr;
     txBaState = 0;
+    txBaTries = 0;                              // every link may ask four times
     baQHead = baQTail = 0;
     memset(txsData, 0, sizeof(txsData));        // the rate and sequence number of the next link are its own
     txsDataRecords = 0;

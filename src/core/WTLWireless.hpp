@@ -291,6 +291,7 @@ private:
     void baQueue(const uint8_t *f, uint32_t flen);
     void baService();
     void txBaRequest();
+    bool baMayAsk() const;                      // the gate in tick(): may this link send an ADDBA request now
     void rxBaStart(uint8_t tid, uint16_t ssn, uint16_t size);
     void rxBaStop(uint8_t tid);
     void rxBaReleaseSlot(MtkRxTid &t, int idx);
@@ -502,7 +503,7 @@ private:
     uint8_t txBaState = 0;                     // 0 none, 1 requested, 2 operational, 3 refused
     uint8_t txBaDialog = 0;
     uint16_t txBaSsn = 0, txBaWin = 0;
-    uint32_t txBaNextTick = 0, txBaRequests = 0, baTxStatus = 0xffff, baLastRc = 0;
+    uint32_t txBaNextTick = 0, txBaRequests = 0, txBaTries = 0, baTxStatus = 0xffff, baLastRc = 0;
     uint32_t baRxSessions = 0, baTxSessions = 0, baDup = 0, baBuffered = 0, baTimeoutRelease = 0;
     uint32_t barRx = 0, delbaRx = 0;
     // block-ack action frames wait here for tick(): firmware commands never run inside the RX path

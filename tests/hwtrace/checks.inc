@@ -135,6 +135,9 @@ static void checksW6Pass(Core *d) {
 
 static void checksLinked(Core *d) {
     checksW6Pass(d);
+    for (int i = 0; i < 4; i++) d->txBaRequest();            // four unanswered ADDBA requests on this link
+    check(d->txBaRequests >= 4 && d->txBaTries == 4, "ba: four requests on a link use up that link's attempts");
+    check(!d->baMayAsk(), "ba: a fifth request on the same link is not allowed");
     checksEdca(d);
     checksGroupKeys(d);
     // two records of the AP in one packet are both counted (a Connac2 walk, header 8 and stride 32, finds none)
@@ -210,6 +213,23 @@ static void checksLinked(Core *d) {
 }
 
 static void checksLeft(Core *d) {
+    check(d->txBaTries == 0 && d->txBaRequests >= 4, "ba: the ADDBA attempts of the old link are not held against the next one");
+    {   // the next link, as far as the gate sees it: everything else true, the first request may go out
+        bool lu = d->linkUp, po = d->portOpen, ha = d->htActive, bo = d->txBaOn;
+        auto tp = d->txPackets;
+        d->linkUp = d->portOpen = d->htActive = d->txBaOn = true;
+        d->txPackets = 201;
+        check(d->baMayAsk(), "ba: a new link may ask for a block ack again");
+        auto st = d->txBaState;
+        d->txBaState = 1;
+        d->txBaTries = 1;
+        check(d->txBaRequests >= 4 && d->baMayAsk(), "ba: a link with tries left may ask, whatever earlier links asked");
+        d->txBaTries = 4;
+        check(!d->baMayAsk(), "ba: four tries on the new link end its attempts");
+        d->txBaTries = 0;
+        d->txBaState = st;
+        d->linkUp = lu; d->portOpen = po; d->htActive = ha; d->txBaOn = bo; d->txPackets = tp;
+    }
     check(!d->w6Pass, "w6: the pass of the old connection is gone with the link");
     d->tick();
     check(!d->w6Pass, "w6: the old counters do not pass a connection that has no traffic");

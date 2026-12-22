@@ -610,6 +610,10 @@ void WTLWireless::timerFired(OSObject *owner, IOTimerEventSource *) {
     if (self) self->tick();
 }
 
+bool WTLWireless::baMayAsk() const {
+    return linkUp && portOpen && htActive && txBaOn && txPackets > 200 && (txBaState == 0 || (txBaState == 1 && txBaTries < 4));
+}
+
 void WTLWireless::tick() {
     timer->setTimeoutUS(TICK_US);               // first, so nothing below can stop the clock
     ticks++;
@@ -679,8 +683,7 @@ void WTLWireless::tick() {
     if (ticks % 1000 == 0) bssAge();
     if (countryPending && ticks % 100 == 0) countryService();
     txInflightMax = txBaState == 2 ? txCapBa : txCapNoBa;
-    if (linkUp && portOpen && htActive && txBaOn && txPackets > 200 && (txBaState == 0 || (txBaState == 1 && txBaRequests < 4)) &&
-        (int32_t)(ticks - txBaNextTick) >= 0)
+    if (baMayAsk() && (int32_t)(ticks - txBaNextTick) >= 0)
         txBaRequest();
     if (!w6Pass && linkUp && ifEnabled && rxPackets > w6RxBase && txPackets > w6TxBase) {
         w6Pass = true;
