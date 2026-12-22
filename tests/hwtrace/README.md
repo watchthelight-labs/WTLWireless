@@ -27,6 +27,10 @@ file is picked up without touching the harness (WTLWirelessEth.cpp and MtkUserCl
 fixed bump allocator. No host pointers, no timestamps. `hwtrace <file> --props` adds `PROP` lines (the registry
 properties the driver publishes) for debugging. `--pcidev <hex>` makes the fake card report another PCI device ID;
 `run.sh` uses an unlisted one (7000, in no mt76 PCI table) to check that a card without a chip table row gets no register access at all.
+`--maxticks <n>` cuts every wait of the scenario (scan, join, country change) to n ticks; `run.sh` runs with 1 and checks that each
+wait that cannot finish is reported as `UNEXPECTED ... did not finish`. `--longline` writes one 700 character line, to check that
+no trace line is cut. `run.sh` also stops a run that lasts more than 120 s (needs `timeout`, or `gtimeout` from Homebrew coreutils)
+and counts that as a failure.
 `--chip 7927` makes the model behave like MT7927 silicon (CBTOP reset, RX rings 6/4/7), `--chipid <hex>` sets the raw CHIPID
 word, `--lnkctl <hex>` gives the card a PCIe capability with that Link Control, `--bootarg k=v` sets a boot-arg.
 `run.sh` checks that MT7927 without `mtk7927=1` is report only with zero register writes, that the opt-in run matches

@@ -18,13 +18,22 @@ uint64_t g_clock = 0;
 uint32_t g_rand = 0;
 }
 
+// A line is never cut: one longer than the stack buffer is formatted again into a string of the right size.
 void hw_trace(const char *fmt, ...) {
     char buf[512];
-    va_list ap;
+    va_list ap, ap2;
     va_start(ap, fmt);
-    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_copy(ap2, ap);
+    int n = vsnprintf(buf, sizeof buf, fmt, ap);
     va_end(ap);
-    g_out += buf;
+    if (n >= (int)sizeof buf) {
+        std::string big((size_t)n + 1, '\0');
+        vsnprintf(&big[0], big.size(), fmt, ap2);
+        g_out.append(big, 0, (size_t)n);
+    } else if (n >= 0) {
+        g_out += buf;
+    }
+    va_end(ap2);
     g_out += '\n';
 }
 

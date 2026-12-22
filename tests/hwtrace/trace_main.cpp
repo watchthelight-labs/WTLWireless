@@ -1,7 +1,7 @@
 // <wtl> project: wtlwireless | file: tests/hwtrace/trace_main.cpp | author: watchthelight </wtl>
 // Drives the real WTLWireless code against the fake MT7925 and writes the hardware trace.
 // usage: hwtrace <trace.txt> [--cov <functions.txt>] [--props] [--pcidev hex] [--ops6] [--oldset]
-//        [--chip 7925|7927] [--chipid hex] [--lnkctl hex] [--bootarg key=value]
+//        [--chip 7925|7927] [--chipid hex] [--lnkctl hex] [--bootarg key=value] [--maxticks n] [--longline]
 
 #include "model.h"
 #include <hw_shim.h>
@@ -60,8 +60,12 @@ void writeCoverage(const char *path) {
     fclose(f);
 }
 
+// --maxticks n: no wait below may last longer than n ticks (run.sh uses it to see that a wait that does not finish is reported)
+int g_maxTicks = 0;
+
 // Tick the driver until done() or n ticks have passed; returns the ticks used
 template <class F> int tickUntil(Core *d, int n, F done) {
+    if (g_maxTicks && n > g_maxTicks) n = g_maxTicks;
     int i = 0;
     while (i < n && !done()) { d->tick(); i++; }
     return i;
@@ -75,6 +79,7 @@ __attribute__((no_instrument_function)) void __cyg_profile_func_exit(void *, voi
 
 // --ops6: the v6 calls against the older ones, while joined. Extra lines, so never part of the compared trace.
 static bool g_ops6 = false;
+static bool g_longLine = false;   // --longline: one trace line of 700 characters, to see that lines are not cut
 #ifdef MTK_CORE_API_V6
 static void checkOps6(Core *d) {
     const mtk_core_ops_v6 *o = &Core::kOpsV6;
@@ -129,6 +134,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--props")) hw_set_props(true);
         else if (!strcmp(argv[i], "--ops6")) g_ops6 = true;
         else if (!strcmp(argv[i], "--oldset")) g_hw_old_set = true;
+        else if (!strcmp(argv[i], "--maxticks") && i + 1 < argc) g_maxTicks = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--longline")) g_longLine = true;
         else if (!strcmp(argv[i], "--chip") && i + 1 < argc) g_hw_chip = (uint16_t)strtoul(argv[++i], nullptr, 16);
         else if (!strcmp(argv[i], "--chipid") && i + 1 < argc) g_hw_chipid_raw = (int)strtoul(argv[++i], nullptr, 16);
         else if (!strcmp(argv[i], "--lnkctl") && i + 1 < argc) g_hw_lnkctl = (int)strtoul(argv[++i], nullptr, 16);
@@ -136,9 +143,11 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--pcidev") && i + 1 < argc) g_hw_pci_device = (uint16_t)strtoul(argv[++i], nullptr, 16);
         else g_tracePath = argv[i];
     }
-    if (!g_tracePath) { fprintf(stderr, "usage: hwtrace <trace.txt> [--cov file] [--props] [--pcidev hex]\n"); return 2; }
+    if (!g_tracePath) { fprintf(stderr, "usage: hwtrace <trace.txt> [--cov file] [--props] [--pcidev hex] [--ops6] [--oldset] [--maxticks n] [--longline]\n"
+            "       [--chip 7925|7927] [--chipid hex] [--lnkctl hex] [--bootarg key=value]\n"); return 2; }
     for (int s : { SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE, SIGTRAP }) signal(s, onCrash);
 
+    if (g_longLine) hw_trace("LONGLINE %0700d", 0);
     g_model = new Mt7925Model;
     IOPCIDevice *pci = new IOPCIDevice;
     Core *d = new Core;
@@ -153,7 +162,8 @@ int main(int argc, char **argv) {
     if (up) {
         // 2. the tick starts the first firmware scan; the fake air answers with three beacons and SCAN_DONE
         hw_trace("PHASE scan");
-        tickUntil(d, 3000, [&] { return d->scanEverDone; });
+        int used = tickUntil(d, 3000, [&] { return d->scanEverDone; });
+        if (!d->scanEverDone) hw_trace("UNEXPECTED scan did not finish in %d ticks", used);
 
         // 3. join the open 5 GHz AP through the connection manager (as the user client would ask): BSS_INFO, STA_REC,
         //    ROC, auth, assoc, then BSS_INFO and STA_REC for the link
@@ -164,7 +174,8 @@ int main(int argc, char **argv) {
         jp.ssid_len = (uint8_t)strlen("WTL-OPEN-5G");
         memcpy(jp.ssid, "WTL-OPEN-5G", jp.ssid_len);
         if (d->coreJoin(&jp) != 0) hw_trace("UNEXPECTED coreJoin");
-        tickUntil(d, 3000, [&] { return d->joinState == 5 || (d->joinState == 0 && d->joinFailures); });
+        used = tickUntil(d, 3000, [&] { return d->joinState == 5 || (d->joinState == 0 && d->joinFailures); });
+        if (!(d->joinState == 5 || (d->joinState == 0 && d->joinFailures))) hw_trace("UNEXPECTED join did not finish in %d ticks", used);
         tickUntil(d, 50, [] { return false; });
         if (g_ops6) checkOps6(d);
 
@@ -176,7 +187,8 @@ int main(int argc, char **argv) {
         // 5. a new country: channel domain, CLC and per-rate power again
         hw_trace("PHASE country");
         Core::opSetCountry(d, "DE");
-        tickUntil(d, 400, [&] { return !d->countryPending; });
+        used = tickUntil(d, 400, [&] { return !d->countryPending; });
+        if (d->countryPending) hw_trace("UNEXPECTED country change did not finish in %d ticks", used);
 
         // 6. register windows: first and last word of every fixed window, the L1 and L2 remap paths, a direct offset
         hw_trace("PHASE regmap");
