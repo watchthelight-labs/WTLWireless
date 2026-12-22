@@ -682,7 +682,7 @@ void WTLWireless::tick() {
     if (linkUp && portOpen && htActive && txBaOn && txPackets > 200 && (txBaState == 0 || (txBaState == 1 && txBaRequests < 4)) &&
         (int32_t)(ticks - txBaNextTick) >= 0)
         txBaRequest();
-    if (!w6Pass && ifEnabled && rxPackets && txPackets) {
+    if (!w6Pass && linkUp && ifEnabled && rxPackets > w6RxBase && txPackets > w6TxBase) {
         w6Pass = true;
         step("W6 pass: en1 passing traffic");
     }
@@ -690,6 +690,7 @@ void WTLWireless::tick() {
 }
 
 void WTLWireless::publishW6() {
+    setProperty("MtkW6Pass", w6Pass ? "yes, traffic both ways on this connection" : "no traffic both ways yet on this connection");
     setNum("MtkW6Ticks", ticks);
     setNum("MtkW6TxPackets", txPackets);
     setNum("MtkW6TxStall", txStall);

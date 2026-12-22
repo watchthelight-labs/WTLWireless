@@ -110,7 +110,31 @@ static void checksGroupKeys(Core *d) {
     d->secReset();
 }
 
+// W6 pass: once per connection, and only for traffic that connection carried
+static int w6Steps() {
+    int n = 0;
+    const std::string &t = hw_trace_text();
+    for (size_t at = t.find("W6 pass"); at != std::string::npos; at = t.find("W6 pass", at + 1)) n++;
+    return n;
+}
+
+static void checksW6Pass(Core *d) {
+    d->ifEnabled = true;
+    int n0 = w6Steps();
+    d->tick();
+    check(!d->w6Pass && w6Steps() == n0, "w6: no pass step before traffic goes both ways");   // quiet twin
+    d->rxPackets++;
+    d->tick();
+    check(!d->w6Pass, "w6: receive alone is not a pass");
+    d->txPackets++;
+    d->tick();
+    check(d->w6Pass && w6Steps() == n0 + 1, "w6: traffic both ways passes once");
+    d->tick();
+    check(w6Steps() == n0 + 1, "w6: the pass step is logged once per connection");
+}
+
 static void checksLinked(Core *d) {
+    checksW6Pass(d);
     checksEdca(d);
     checksGroupKeys(d);
     // two records of the AP in one packet are both counted (a Connac2 walk, header 8 and stride 32, finds none)
@@ -186,6 +210,9 @@ static void checksLinked(Core *d) {
 }
 
 static void checksLeft(Core *d) {
+    check(!d->w6Pass, "w6: the pass of the old connection is gone with the link");
+    d->tick();
+    check(!d->w6Pass, "w6: the old counters do not pass a connection that has no traffic");
     // a new link starts without the old one's rate and sequence number
     mtk_rate_info ri;
     memset(&ri, 0, sizeof(ri));

@@ -471,7 +471,8 @@ private:
     bool rxDropOn = false;                     // boot-arg mtkrxdrop=1: count and sample the frames rxFrame drops (AWDL phase 0)
     mtk_rxdrop rxDrop = {};
     uint32_t txInFlight = 0, txInFlightPeak = 0, txCapped = 0, txQueued = 0;
-    bool w6Pass = false;
+    bool w6Pass = false;                       // this connection has passed traffic both ways (reset with every link)
+    uint32_t w6RxBase = 0, w6TxBase = 0;       // the packet counters when the link started
 
     // W8 HT/VHT: the AP's capabilities from its beacon, and what the association settled on
     bool htOn = true;                          // MtkHt in Info.plist

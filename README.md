@@ -251,7 +251,7 @@ The zip from the [releases](../../releases) holds `WTLWireless.kext`, the licenc
 
    `MtkState` names the bring-up step (`W1` PCI to `W6` interface) and says `pass` or `fail` with the reason; after
    bring-up it reads `W6 interface attached (link down until a network is joined)`, then `W5 pass: associated to ...`
-   and `W6 pass: en1 passing traffic` once joined. The Wi-Fi icon appears in the menu bar and you join from there,
+   and `W6 pass: en1 passing traffic` once the connection has carried traffic both ways (each new connection has to do that again; `MtkW6Pass` says where it stands). The Wi-Fi icon appears in the menu bar and you join from there,
    like on a Mac. For Bluetooth, expect `MtkBtState` = `ready` and, in `system_profiler`, a real address, State On and
    Chipset `THIRD_PARTY_DONGLE`. If `MtkBtState` is `error`, `MtkBtLog` and `MtkBtStep` say where it stopped.
 6. Rollback: set `Enabled` to false on the entries, or boot from a backup EFI. Nothing is written to NVRAM, to flash
