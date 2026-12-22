@@ -110,6 +110,84 @@ static void checksGroupKeys(Core *d) {
     d->secReset();
 }
 
+// ---- the key id and the Key RSC of the group replay counters, from the receive descriptors up to the counter itself
+// A protected group data frame, as the card hands it over: RXD1 group 1 (the PN) and the key id in bits 22:21, SEC_MODE 4.
+// translated = the firmware made it an 802.3 frame (RXD2 HDR_TRANS).
+static void rxGroupFrame(Core *d, unsigned kid, uint64_t pn, bool translated) {
+    uint8_t p[48 + 24 + 8 + 8] = {};
+    uint32_t rxd1 = (1u << 16) | (kid << 21);
+    uint32_t rxd2 = 4u << 16;
+    uint8_t *f = p + 48;
+    uint32_t flen;
+    if (translated) {
+        rxd2 |= 1u << 7;
+        memset(f, 0xff, 6);                            // DA: broadcast
+        f[6] = 0x02; f[7] = 0x11; f[8] = 0x22; f[9] = 0x33; f[10] = 0x44; f[11] = 0x55;   // SA: not us
+        f[12] = 0x08; f[13] = 0x00;
+        flen = 14 + 20;
+    } else {
+        f[0] = 0x08; f[1] = 0x42;                      // data, FromDS, protected
+        memset(f + 4, 0xff, 6);
+        memcpy(f + 10, d->tgtBssid, 6);
+        f[16] = 0x02; f[17] = 0x11; f[18] = 0x22; f[19] = 0x33; f[20] = 0x44; f[21] = 0x55;
+        memcpy(f + 24, "\xaa\xaa\x03\x00\x00\x00\x08\x00", 8);
+        flen = 24 + 8 + 4;
+    }
+    for (int i = 0; i < 6; i++) p[32 + i] = (uint8_t)(pn >> (8 * i));
+    memcpy(p + 4, &rxd1, 4);
+    memcpy(p + 8, &rxd2, 4);
+    uint32_t len = 48 + flen;
+    memcpy(p, &len, 4);
+    d->rxCtrl |= 1u << 30;                             // LAST_SEC0
+    d->rxFrame(p, len);
+}
+
+static void checksGroupRx(Core *d) {
+    bool po = d->portOpen, rsn = d->tgtRsn;
+    uint8_t tg = d->tgtGroup;
+    d->portOpen = true;
+    d->tgtRsn = true;
+    d->tgtGroup = 4;
+    auto install = [&](uint8_t id, uint64_t rsc) {
+        d->pendingGtkSet = true;
+        d->pendingGtkId = id;
+        d->pendingGtkLen = 16;
+        for (int i = 0; i < 6; i++) d->pendingGtkRsc[i] = (uint8_t)(rsc >> (8 * i));
+        d->secInstallService();
+    };
+    d->secReset();
+    for (int i = 8; i < MTK_PN_SLOTS; i++) d->rxPn[i] = 0;
+    install(1, 50000);                                 // the first group key: its counters start at its Key RSC
+    bool seeded = true;
+    for (int i = 0; i < 8; i++) seeded = seeded && d->rxPn[16 + i] == 50000 && d->rxPn[8 + i] == 0 && d->rxPn[24 + i] == 0;
+    check(seeded, "gtk: the counters of a new key start at its Key RSC, those of the other ids are left alone");
+    install(2, 0);                                     // the AP rekeys: id 2 is current, id 1 the previous key
+    check(d->rxPn[16] == 50000 && d->rxPn[24] == 0, "gtk: a rekey seeds only the new key's counters");
+    // the key id in RXD1 bits 22:21 decides which counter set a frame is filed under; the delivery itself (mbufs) is not run here
+    for (int translated = 0; translated < 2; translated++) {
+        const char *how = translated ? "translated" : "802.11";
+        char msg[160];
+        mtk_gkeys &g = d->gkeys;
+        uint32_t cur = g.seen_cur, prev = g.seen_prev, odd = g.seen_odd;
+        rxGroupFrame(d, 2, 10, translated);
+        snprintf(msg, sizeof(msg), "gtk rx (%s): key id 2 in the descriptor is the current key", how);
+        check(g.seen_cur == cur + 1 && g.seen_prev == prev && g.seen_odd == odd, msg);   // quiet twin
+        rxGroupFrame(d, 1, 10, translated);
+        snprintf(msg, sizeof(msg), "gtk rx (%s): key id 1 in the descriptor is the previous key", how);
+        check(g.seen_cur == cur + 1 && g.seen_prev == prev + 1 && g.seen_odd == odd, msg);
+        rxGroupFrame(d, 3, 10, translated);
+        snprintf(msg, sizeof(msg), "gtk rx (%s): key id 3 in the descriptor is neither, and is counted as such", how);
+        check(g.seen_odd == odd + 1 && g.last_odd == 3 && g.seen_cur == cur + 1 && g.seen_prev == prev + 1, msg);
+        rxGroupFrame(d, 0, 10, translated);
+        snprintf(msg, sizeof(msg), "gtk rx (%s): key id 0 in the descriptor is neither", how);
+        check(g.seen_odd == odd + 2 && g.last_odd == 0, msg);
+    }
+    d->secReset();
+    d->portOpen = po;
+    d->tgtRsn = rsn;
+    d->tgtGroup = tg;
+}
+
 // W6 pass: once per connection, and only for traffic that connection carried
 static int w6Steps() {
     int n = 0;
@@ -255,6 +333,7 @@ static void checksLinked(Core *d) {
     check(!d->baMayAsk(), "ba: a fifth request on the same link is not allowed");
     checksEdca(d);
     checksGroupKeys(d);
+    checksGroupRx(d);
     // two records of the AP in one packet are both counted (a Connac2 walk, header 8 and stride 32, finds none)
     uint32_t r0 = d->txsRecords;
     TxsRec data;
