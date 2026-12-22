@@ -135,9 +135,11 @@ static void phase(const char *p) { g_hw_phase = p; hw_trace("PHASE %s", p); }
 bool hw_scenario(IOPCIDevice *pci, Core *d) {
     // 1. PCI start: BAR0, ownership handshake, CHIPID gate, then hwStart (WFSYS reset, rings, prefetch, IRQ mask,
     //    patch and RAM download) and hwInit (NIC capability, MDP, DEV_INFO, domain, CLC, SKU, RTS, RX filter)
+    if (g_checks) check(!opsOffered(d), "ops: a core that has not been started gives out no table");   // the default of coreReady
     phase("start");
     bool started = g_hw_started = d->start(pci);   // IOKit calls stop() only for a service whose start() said yes
     bool up = started && d->timer != nullptr && !d->fwDead;
+    if (g_checks && !started && opsOffered(d)) hw_trace("UNEXPECTED ops table offered by a core whose start failed");
 
     if (up) {
         // 2. the tick starts the first firmware scan; the fake air answers with three beacons and SCAN_DONE

@@ -260,6 +260,14 @@ static void checksRxPoll(Core *d) {
     dsc[1] = keep;
 }
 
+// does the core give its ops table to a front end now?
+static bool opsOffered(Core *d) {
+    const mtk_core_ops_v6 *ops = nullptr;
+    void *ctx = nullptr;
+    const OSSymbol *sym = OSSymbol::withCString(MTK_CORE_OPS_V6);
+    return d->callPlatformFunction(sym, false, &ops, &ctx, nullptr, nullptr) == kIOReturnSuccess && ops;
+}
+
 // a core whose bring-up failed offers no ops table
 static void checksOpsGate(Core *d) {
     const mtk_core_ops_v6 *ops = nullptr;
