@@ -40,6 +40,7 @@ constexpr uint8_t LMAC_AC_BE = 1;
 constexpr uint8_t RATE_IDX_OFDM6 = 18, RATE_IDX_OFDM12 = 20, RATE_IDX_OFDM24 = 22;
 constexpr uint32_t DMA_CTL_LAST_SEC0 = 1u << 30;
 constexpr uint32_t TICK_US = 1000;
+constexpr uint32_t BCN_LOSS_WAIT_MS = 3000;      // ticks are 1 ms
 constexpr uint32_t TX_LOST_TICKS = 500;
 constexpr uint64_t LINK_SPEED = 54000000ULL;    // what en1 reports while associated (0.5.0 on)
 constexpr uint32_t REJOIN_DELAY_TICKS = 500;
@@ -209,12 +210,30 @@ void WTLWireless::rxFrame(const uint8_t *p, uint32_t len) {
     if (type == 0) {
         if ((sub == 8 || sub == 5) && flen >= 36 && !(f[10] & 1) && !memcmp(f + 10, f + 16, 6)) {
             bssNoteFrame(f, flen, rxRssi(p, len, rxd1));              // beacons keep the cache fresh while associated
+            if (csaOn && joinState == 5 && !memcmp(f + 16, tgtBssid, 6)) {   // the joined AP's channel switch
+                mtk_csa c;
+                bool present = mtk_csa_parse(f + 36, flen - 36, &c) == 1;
+                csaBeacons++;
+                csaLastBcn = ticks;
+                csaNote(c, present, false);
+            }
             return;
         }
         bool mgmtUsed = false;                                        // for the phase 0 drop counter only
         if (sub == 13 && flen >= 28 && f[24] == 3 && !memcmp(f + 4, mac, 6) && !memcmp(f + 16, tgtBssid, 6)) {
             baQueue(f, flen);                                         // action: block ack (ADDBA / DELBA), handled in tick
             mgmtUsed = true;
+        }
+        // Spectrum Management CSA / Public ECSA action from the joined AP, to us or broadcast, not protected
+        if (csaOn && joinState == 5 && sub == 13) {
+            mtk_csa c;
+            if (mtk_csa_action_frame(f, flen, mac, tgtBssid, &c) == 1) { csaNote(c, true, true); mgmtUsed = true; }
+            else if (!(f[1] & 0x40) && flen > 24 && mtk_csa_parse_action(f + 24, flen - 24, &c) == 1) {
+                csaOther++;                     // another BSS (a repeater's uplink, say): counted, never followed
+                csaOtherCh = c.new_ch;
+                csaOtherCount = c.count;
+                csaOtherAt = ticks;
+            }
         }
         if ((sub == 12 || sub == 10) && !memcmp(f + 4, mac, 6) && !memcmp(f + 16, tgtBssid, 6) && flen >= 26) {
             mgmtUsed = true;
@@ -595,6 +614,16 @@ void WTLWireless::tick() {
     timer->setTimeoutUS(TICK_US);               // first, so nothing below can stop the clock
     ticks++;
     pollRx();
+    // The firmware also reports beacon loss while the AP's beacons still arrive; only a loss we see too ends the link
+    if (csaBcnLossAt && ticks - csaBcnLossAt >= BCN_LOSS_WAIT_MS) {
+        bool heard = (int32_t)(csaLastBcn - csaBcnLossAt) > 0;
+        csaBcnLossAt = 0;
+        if (heard) csaBcnLossHeld++;
+        else if (!csaState && joinState == 5) {
+            deauthPendingReason = 0;
+            linkLost();
+        }
+    }
     uint32_t len = 0;
     const uint8_t *p;
     for (int guard = 0; guard < 64 && (p = rxPoll(rxMcu, &len)); guard++) {
@@ -637,11 +666,12 @@ void WTLWireless::tick() {
     }
     secService();
     joinService();
+    if (csaOn) csaService();
     scanService();
     cmService();
     frontEndService();
     stallService();
-    if (linkUp && portOpen && ticks - lastTxTick > 10000) keepalive();
+    if (linkUp && portOpen && !csaQuiet && ticks - lastTxTick > 10000) keepalive();   // csaQuiet: switch mode 1
     if (ticks % 100 == 0) txSweep();
     baService();
     if (ticks % 10 == 0) rxBaTimeouts();
@@ -758,6 +788,22 @@ void WTLWireless::publishW6() {
              uniCmdInDispatch, uniCmdTimeouts, uniCmdFails, fwDead, uniCmdStatusSeen, uniCmdStatusOdd, uniCmdRefused, uniCmdRefusedCid,
              uniCmdRefusedStatus);
     setProperty("MtkW2Cmd", s);
+    if (csaOn) {                                // only with mtkcsa=1
+        setNum("MtkW6CsaSeen", csaSeen);
+        setNum("MtkW6CsaDone", csaDone);
+        setNum("MtkW6CsaFail", csaFail);
+        setNum("MtkW6CsaCancel", csaCancel);
+        setNum("MtkW6CsaBcnLoss", csaBcnLoss);
+        setNum("MtkW6CsaTxQuiet", csaTxQuiet);
+        setNum("MtkW6CsaBeacons", csaBeacons);
+        setNum("MtkW6CsaBcnLossHeld", csaBcnLossHeld);
+        snprintf(s, sizeof(s), "frames %u last ch %u count %u, %u ticks ago", csaOther, csaOtherCh, csaOtherCount,
+                 csaOther ? ticks - csaOtherAt : 0);
+        setProperty("MtkW6CsaOther", s);
+        snprintf(s, sizeof(s), "state %u ch %u bw %u centre %u count %u mode %u quiet %u in %d ms, last beacon loss reason %u", csaState,
+                 csaCh, csaBw, csaCenter, csaCount, csaMode, csaQuiet, csaState ? (int)(csaAt - ticks) : 0, csaBcnLossReason);
+        setProperty("MtkW6CsaState", s);
+    }
 }
 
 // Called at the end of start() once the hardware is ready: the Ethernet front end (medium, interface, link
@@ -1167,7 +1213,7 @@ int WTLWireless::opSetCountry(void *core, const char alpha2[2]) {
 
 // A new country goes to the firmware between scans and outside a join (domainStage sends three commands)
 void WTLWireless::countryService() {
-    if (!countryPending || fwDead) return;
+    if (!countryPending || fwDead || csaState) return;      // csaState: not across a channel switch
     if (joinState && !(linkUp && portOpen)) return;
     if (scanStartedAt && !scanDone) return;
     countryPending = false;
@@ -1238,6 +1284,11 @@ int WTLWireless::txEthernetBytes(const uint8_t *frame, uint32_t len) {
 int WTLWireless::txFrame(const uint8_t *eh, uint32_t len, mbuf_t m, const uint8_t *bytes) {
     if (!linkUp || !portOpen) {
         if (linkUp && !portOpen) txPortDrop++;
+        txDrop++;
+        return MTK_TX_DROPPED;
+    }
+    if (csaQuiet) {                             // the AP asked for silence until its channel switch (mode 1)
+        csaTxQuiet++;
         txDrop++;
         return MTK_TX_DROPPED;
     }

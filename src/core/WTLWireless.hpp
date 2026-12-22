@@ -33,6 +33,7 @@
 #include "MtkCoreApi.h"
 #include "MtkSupp.h"
 #include "MtkSuper.h"
+#include "MtkCsa.h"
 
 // One WFDMA ring (mt76_queue): descriptors plus one fixed buffer per slot
 struct MtkRing {
@@ -181,6 +182,12 @@ private:
     int cmPickOpen();
     int cmPickSaved(int *net);
     void cmResult(uint32_t result);
+    // Channel switch (boot-arg mtkcsa=1): csaNote from the RX path only records, csaService follows it on the tick
+    void csaNote(const mtk_csa &c, bool present, bool action);
+    void csaService();
+    void csaEnd(bool ok, const char *why);
+    void csaStop();
+    int bssRlm(uint8_t ch, uint8_t bw, uint8_t center);
     int coreScan();
     int coreJoin(const mtk_join_params *p);
     int coreDisconnect();
@@ -211,7 +218,7 @@ private:
     char country[3] = "US", countryWanted[3] = "US";   // 0.12.1: set_country, applied by the tick when no join runs
     bool countryPending = false;
     void countryService();
-    int roc(bool acquire);
+    int roc(bool acquire, uint8_t ch = 0, uint32_t ms = 5000);   // ch 0 = tgtCh
     void hwPrep();
     uint8_t *assocIes(uint8_t *p, bool ht);
 
@@ -392,6 +399,16 @@ private:
     // the RX path only flags a deauth / disassoc; the tick tears the link down
     bool deauthPending = false;
     uint16_t deauthPendingReason = 0;
+    // Channel switch, all idle unless boot-arg mtkcsa=1 (csaOn). State 0 none, 1 announced (switch at csaAt),
+    // 2 ROC asked on the new channel (grant by csaDeadline). A failure sets deauthPending: the rejoin of before.
+    bool csaOn = false, csaQuiet = false, csaOk = false;   // quiet: switch mode 1, no data TX; ok: the target can be followed
+    uint8_t csaState = 0, csaCh = 0, csaBw = 0, csaCenter = 0, csaCount = 0, csaMode = 0, csaBcnLossReason = 0;
+    uint32_t csaAt = 0, csaDeadline = 0;
+    uint32_t csaSeen = 0, csaDone = 0, csaFail = 0, csaCancel = 0, csaBcnLoss = 0, csaTxQuiet = 0;
+    // what a switch looks like from here: the joined AP's beacons checked, announcements of other BSSs on our channel
+    uint32_t csaBeacons = 0, csaOther = 0, csaOtherAt = 0;
+    uint32_t csaLastBcn = 0, csaBcnLossAt = 0, csaBcnLossHeld = 0;
+    uint8_t csaOtherCh = 0, csaOtherCount = 0;
     // v2 front-end callbacks (the v1 table lives in fe)
     void (*feScanDone)(void *ctx, int status, uint32_t count) = nullptr;
     void (*feJoinResult)(void *ctx, int result, const uint8_t bssid[6]) = nullptr;

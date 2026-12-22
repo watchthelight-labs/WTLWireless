@@ -1,6 +1,7 @@
 #!/bin/bash
 # <wtl> project: wtlwireless | file: tests/run.sh | author: watchthelight </wtl>
-# Host tests for the WPA2 code of WTLWireless (MtkCrypto.c, MtkSupp.c) and the link supervisor (MtkSuper.c). Builds with the host clang (not the kext
+# Host tests for the WPA2 code of WTLWireless (MtkCrypto.c, MtkSupp.c), the link supervisor (MtkSuper.c) and the channel switch
+# parser (MtkCsa.c). Builds with the host clang (not the kext
 # flags) with UBSan, runs the vectors and the simulated handshake, then compares the values the C code printed
 # with the independent Python oracle (oracle.py). Writes only to ../out/tests/.
 # AddressSanitizer is not used: its runtime dies with SIGILL even on an empty program on this Legion (2026-10-16).
@@ -15,9 +16,12 @@ clang -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-r
 clang -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer   mtk_rxdrop_test.c -o "$OUT/mtk_rxdrop_test"
 clang -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer \
   mtk_pn_test.c -o "$OUT/mtk_pn_test"
+clang -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer \
+  mtk_csa_test.c ../src/core/MtkCsa.c -o "$OUT/mtk_csa_test"
 "$OUT/mtk_rxdrop_test" || exit 1
 "$OUT/mtk_pn_test" || exit 1
 "$OUT/mtk_super_test" || exit 1
+"$OUT/mtk_csa_test" || exit 1
 "$OUT/mtk_wpa_test" | tee "$OUT/result.txt"
 python3 -I oracle.py > "$OUT/oracle.txt"
 bad=0

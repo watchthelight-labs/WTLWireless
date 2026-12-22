@@ -151,6 +151,12 @@ bool WTLWireless::start(IOService *provider) {
     char feArg[16] = {};
     if (PE_parse_boot_argn("mtkfe", feArg, sizeof(feArg))) feNativeWanted = !strcmp(feArg, "native");
     setProperty("MtkFrontEnd", feNativeWanted ? "native" : "ethernet");   // the request after the boot-arg (I-133)
+    // Follow the AP's channel switch announcements (and act on the firmware's beacon-loss event) only with
+    // boot-arg mtkcsa=1 until it is tested; without it nothing new runs and nothing new is published
+    uint32_t csaArg = 0;
+    PE_parse_boot_argn("mtkcsa", &csaArg, sizeof(csaArg));
+    csaOn = csaArg == 1;
+    if (csaOn) setProperty("MtkW6Csa", "on, no announcement heard yet");
     OSNumber *rate = OSDynamicCast(OSNumber, getProperty("MtkDataRate"));
     if (rate && rate->unsigned32BitValue() >= 18 && rate->unsigned32BitValue() <= 25) dataRate = (uint8_t)rate->unsigned8BitValue();
     OSBoolean *pwr = OSDynamicCast(OSBoolean, getProperty("MtkPower"));
