@@ -143,6 +143,7 @@ const uint8_t *WTLWireless::rxPoll(MtkRing &r, uint32_t *len) {
     if (!(ctrl & DMA_CTL_DMA_DONE))
         return nullptr;
     *len = (ctrl >> DMA_CTL_SD_LEN0_SHIFT) & 0x3fff;
+    if (*len > r.bufSize) *len = r.bufSize;     // the descriptor is written by the device: never read past our buffer
     rxCtrl = ctrl;
     return r.bufs.va + r.tail * r.bufSize;
 }

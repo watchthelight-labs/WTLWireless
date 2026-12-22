@@ -170,7 +170,20 @@ static void checksTxMgmt(Core *d) {
     check(!d->txMgmt(f, 10, 12), "txmgmt: a frame that is too short is not queued");
 }
 
+// rxPoll: the length comes from a descriptor the device wrote
+static void checksRxPoll(Core *d) {
+    MtkRing &r = d->rxData;
+    volatile uint32_t *dsc = d->desc(r, r.tail);
+    uint32_t keep = dsc[1], len = 0;
+    dsc[1] = (1u << 31) | (100u << 16);
+    check(d->rxPoll(r, &len) && len == 100, "rxpoll: a length inside the buffer is kept");        // quiet twin
+    dsc[1] = (1u << 31) | (0x3fffu << 16);
+    check(d->rxPoll(r, &len) && len == r.bufSize, "rxpoll: a length beyond the buffer is cut to the buffer");
+    dsc[1] = keep;
+}
+
 static void checksLinked(Core *d) {
+    checksRxPoll(d);
     checksTxMgmt(d);
     checksJoinFrames(d);
     checksW6Pass(d);
