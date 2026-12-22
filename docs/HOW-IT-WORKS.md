@@ -73,6 +73,8 @@ Steps 2 and 3 live in `hwStart` so they can run again (0.12.0). If they fail at 
 - No frame received for `MtkStallSec` seconds (default 8): send one null frame with Tx status. Acknowledged means a quiet link and nothing happens. Not acknowledged means the AP dropped us without a deauth, and the link goes down the same way as after a deauth, so the manager rejoins. No status at all means the chip is stuck.
 - Frames queued and no Tx token released for `MtkStallSec` seconds, or `fwDead` set: the chip is stuck.
 
+Tx status records (`PKT_TYPE_TXS`) have a 16 byte header and 48 byte records. A record counts when its PID is 3 or more, as in mt76. Sampled data frames ask for status with PID 3, and every other frame that asks (management, EAPOL, the null frame) uses PID 4. Only PID 3 records give the rate the front end shows and the start sequence number of a block-ack request, and both are forgotten when the link goes down. The supervisor counts every record.
+
 A stuck chip gets `reload`: the link goes down (a native front end sees a link loss), WFSYS reset, the rings reset in place, the firmware loaded again, `hwInit` with the current station address kept, then a scan and a rejoin of the wanted network. The front end and its interface stay attached. At most three reloads per ten minutes. `MtkStall` has the counters and `MtkStallPostMortem` the ring indexes and PCI state from just before the last reload. `MtkStallSec = 0` or boot-arg `mtkstall=0` turns it off, and `kMtkUcTune` key 4 freezes the data ring on purpose to test the path. The idea of a supervisor that resets and reloads comes from thanhnndev's ga403wm-hackintosh [5f00557](https://github.com/thanhnndev/ga403wm-hackintosh/commit/5f00557b5ed4377b6cb0f45a4e1c9cab5503163f).
 
 ### Scanning

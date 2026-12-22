@@ -32,6 +32,10 @@
 
 namespace {
 constexpr uint16_t AP_WCID = 1;                  // same as MtkJoin.cpp
+// PID of a TXD that asks for TX status (TXS3 PID echoes it). mt76 drops records below 3 (MT_PACKET_ID_FIRST).
+// Sampled data frames use 3, everything else the core sends with status (management, EAPOL, keepalive) uses 4 (the
+// default of the pid argument of txQueue), so a record of a fixed-rate management frame never passes for the data rate.
+constexpr uint8_t TXS_PID_DATA = 3;
 constexpr uint8_t LMAC_AC_BE = 1;
 constexpr uint8_t RATE_IDX_OFDM6 = 18, RATE_IDX_OFDM12 = 20, RATE_IDX_OFDM24 = 22;
 constexpr uint32_t DMA_CTL_LAST_SEC0 = 1u << 30;
@@ -86,7 +90,7 @@ void WTLWireless::txSweep() {
 // rate 0 = no FIXED_RATE (firmware rate control from STA_REC_RA); protect = TXD3 PROTECT_FRAME (hardware CCMP
 // with the installed key, the frame carries FC Protected)
 void WTLWireless::txQueue(uint32_t flen, uint8_t qIdx, uint8_t ftype, uint8_t stype, uint8_t rate, bool mcast, bool status,
-                      uint32_t hdrLen, uint8_t tid, bool protect) {
+                      uint32_t hdrLen, uint8_t tid, bool protect, uint8_t pid) {
     uint16_t slot = txData.head;
     uint8_t *w = txData.bufs.va + slot * txData.bufSize;
     uint32_t pa = txData.bufs.iova + slot * txData.bufSize;
@@ -97,7 +101,7 @@ void WTLWireless::txQueue(uint32_t flen, uint8_t qIdx, uint8_t ftype, uint8_t st
     put32(w + 8, ((uint32_t)ftype << 4) | stype);                                 // FRAME_TYPE, SUB_TYPE
     // BA_DISABLE with TX status or a fixed rate, as at the end of mt7925_mac_write_txwi; PROTECT_FRAME with a key
     put32(w + 12, (15u << 11) | (mcast ? 1u << 4 : 0) | ((status || rate) ? 1u << 28 : 0) | (protect ? 1u << 1 : 0));
-    put32(w + 20, status ? (3 | (1u << 10)) : 0);                                 // PID, TX_STATUS_HOST
+    put32(w + 20, status ? (pid | (1u << 10)) : 0);                               // PID, TX_STATUS_HOST
     put32(w + 24, (1u << 2) | (1u << 4) | (1u << 3) | ((uint32_t)rate << 16));    // DAS, MSDU_CNT 1, DIS_MAT, TX_RATE
     put16(w + 32, (uint16_t)(slot | 0x8000));                                     // txp.msdu_id[0] = token | VALID
     put32(w + 40, pa + 128);                                                      // txp.ptr[0].buf0
@@ -306,9 +310,14 @@ void WTLWireless::txStatus(const uint8_t *p, uint32_t len) {
         for (int i = 0; i < 8; i++) w[i] = le32(p + o + 4 * i);
         uint32_t fmt = (w[0] >> 23) & 3;
         if (fmt > 1) continue;                                     // TXS_FORMAT: 0 MPDU, 1 PPDU
+        if ((w[3] >> 24) < TXS_PID_DATA) continue;                 // mt7925_mac_add_txs: no status was asked for
         if (((w[2] >> 16) & 0xfff) != AP_WCID) continue;
         txsRecords++;
         memcpy(txsLast, w, sizeof(txsLast));
+        if (linkUp && (w[3] >> 24) == TXS_PID_DATA) {              // the rate and the sequence number of this link's data frames
+            memcpy(txsData, w, sizeof(txsData));
+            txsDataRecords++;
+        }
         uint32_t rate = w[0] & 0x3fff;
         txsMode[(rate >> 6) & 0xf]++;
         txsMcs[rate & 0xf]++;
@@ -1090,9 +1099,9 @@ void WTLWireless::rateInfo(mtk_rate_info *out) const {
     out->ap_short_gi = sgi;
     out->max_mcs = maxMcs;
     out->max_kbps = htActive ? phyKbps(maxMcs, nss, bw, sgi) : 54000;
-    uint32_t r = txsLast[0] & 0x3fff, mode = (r >> 6) & 0xf, idx = r & 0x3f;
-    if (txsRecords && mode <= 4) {
-        uint8_t txBw = (uint8_t)((txsLast[0] >> 29) & 7);
+    uint32_t r = txsData[0] & 0x3fff, mode = (r >> 6) & 0xf, idx = r & 0x3f;
+    if (txsDataRecords && mode <= 4) {
+        uint8_t txBw = (uint8_t)((txsData[0] >> 29) & 7);
         if (txBw > 2) txBw = 2;
         out->from_txs = 1;
         out->bw_mhz = (uint16_t)(20u << txBw);
@@ -1109,7 +1118,7 @@ void WTLWireless::rateInfo(mtk_rate_info *out) const {
             out->phy = MTK_PHY_VHT;
             out->mcs = (uint8_t)(idx & 0xf);
             out->nss = (uint8_t)(((r >> 10) & 0xf) + 1);
-            if ((txsLast[3] & (1u << 7)) && out->nss > 1) out->nss >>= 1;
+            if ((txsData[3] & (1u << 7)) && out->nss > 1) out->nss >>= 1;
         } else {                                  // HT / HT greenfield: the index carries the stream count
             out->phy = MTK_PHY_HT;
             out->mcs = (uint8_t)(idx & 7);
@@ -1255,7 +1264,7 @@ int WTLWireless::txFrame(const uint8_t *eh, uint32_t len, mbuf_t m, const uint8_
     uint8_t rate = mc ? RATE_IDX_OFDM12 : (dataRate ? dataRate : htActive ? 0 : RATE_IDX_OFDM24);
     bool sample = !mc && (++txsSampleSeq & 63) == 0;
     // TXD3 BCM stays clear: addr1 is the AP (mt7925_mac_write_txwi derives it from addr1), only the rate follows the DA
-    txQueue(h + 8 + len - 14, LMAC_AC_BE, 2, qos ? 8 : 0, rate, false, sample, h, 0, protect);
+    txQueue(h + 8 + len - 14, LMAC_AC_BE, 2, qos ? 8 : 0, rate, false, sample, h, 0, protect, TXS_PID_DATA);
     txPackets++;
     return MTK_TX_OK;
 }

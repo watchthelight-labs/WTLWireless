@@ -74,7 +74,54 @@ static void checksLinked(Core *d) {
     st.stbc = true;
     feedTxs(d, TxsPkt().add(st));
     check(d->txsNss[0] == n0 + 1, "txs: STBC halves the streams");
+
+    // mt7925_mac_add_txs: a record whose PID is below 3 belongs to a frame that asked for no status
+    r0 = d->txsRecords;
+    TxsRec noStatus = data;
+    for (uint32_t pid : { 0u, 1u, 2u }) {
+        noStatus.pid = pid;
+        feedTxs(d, TxsPkt().add(noStatus));
+    }
+    check(d->txsRecords == r0, "txs: PID 0, 1 and 2 are not counted");
+
+    // rate and sequence number come from data frames only: a fixed-rate management record (PID 4) counts for the
+    // supervisor but never replaces them
+    TxsRec vht = data;
+    vht.seq = 300;
+    feedTxs(d, TxsPkt().add(vht));
+    mtk_rate_info ri;
+    memset(&ri, 0, sizeof(ri));
+    d->rateInfo(&ri);
+    check(ri.from_txs == 1 && ri.phy == MTK_PHY_VHT && ri.nss == 2 && ri.mcs == 9 && ri.bw_mhz == 80, "rate: VHT 80 MHz 2 streams MCS 9 from a data record");
+    r0 = d->txsRecords;
+    TxsRec mgmt;
+    mgmt.pid = 4;
+    mgmt.mode = 1;
+    mgmt.nss = 0;
+    mgmt.mcs = 4;                                // OFDM 12 Mb/s
+    mgmt.bw = 0;
+    mgmt.seq = 900;
+    feedTxs(d, TxsPkt().add(mgmt));
+    memset(&ri, 0, sizeof(ri));
+    d->rateInfo(&ri);
+    check(d->txsRecords == r0 + 1, "txs: a management record still counts for the supervisor");
+    check(ri.from_txs == 1 && ri.phy == MTK_PHY_VHT && ri.bw_mhz == 80, "rate: a management record does not replace the data rate");
+    d->txBaRequest();
+    check(d->txBaSsn == 301, "ba: the ADDBA start sequence is the last data record's number plus one");
 }
 
-static void checksLeft(Core *) {
+static void checksLeft(Core *d) {
+    // a new link starts without the old one's rate and sequence number
+    mtk_rate_info ri;
+    memset(&ri, 0, sizeof(ri));
+    d->rateInfo(&ri);
+    check(ri.from_txs == 0, "rate: no TX status rate after the link is gone");
+    d->txBaRequest();
+    check(d->txBaSsn == 0, "ba: no start sequence is carried over to the next link");
+    // a late record of the old link, before the next one is up, is not that link's rate
+    TxsRec late;
+    feedTxs(d, TxsPkt().add(late));
+    memset(&ri, 0, sizeof(ri));
+    d->rateInfo(&ri);
+    check(ri.from_txs == 0, "rate: a late data record while no link is up is not kept");
 }

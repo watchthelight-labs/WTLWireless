@@ -263,7 +263,7 @@ private:
     void txRelease(uint16_t slot);
     void txSweep();
     void txQueue(uint32_t flen, uint8_t qIdx, uint8_t ftype, uint8_t stype, uint8_t rate, bool mcast, bool status,
-                 uint32_t hdrLen = 24, uint8_t tid = 0, bool protect = false);
+                 uint32_t hdrLen = 24, uint8_t tid = 0, bool protect = false, uint8_t pid = 4);
     void addbaDecline(const uint8_t *f, uint32_t flen);
     void txStatus(const uint8_t *p, uint32_t len);
     void txFree(const uint8_t *p, uint32_t len);
@@ -469,7 +469,9 @@ private:
     uint32_t txsRecords = 0, txsAckErr = 0, txsCountSum = 0, txsSampleSeq = 0;
     uint32_t txsMode[16] = {}, txsMcs[16] = {}, txsNss[4] = {}, txsBw[4] = {};
     int32_t txsPwrSum = 0;
-    uint32_t txsLast[8] = {};
+    uint32_t txsLast[8] = {};                  // the last record of any kind
+    uint32_t txsData[4] = {};                  // words 0 to 3 of the last data frame record of this link (rate, seqno, WCID, PID)
+    uint32_t txsDataRecords = 0;               // data frame records of this link; cleared with the link in joinTeardown
     uint32_t tfHeaders = 0, tfAttempts = 0, tfStatErr = 0;
 
     // W9 block ack

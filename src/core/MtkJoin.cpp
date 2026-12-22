@@ -660,6 +660,8 @@ void WTLWireless::joinTeardown(uint16_t reason) {
     amsduHead = amsduTail = nullptr;
     txBaState = 0;
     baQHead = baQTail = 0;
+    memset(txsData, 0, sizeof(txsData));        // the rate and sequence number of the next link are its own
+    txsDataRecords = 0;
     if (rocHeld) { roc(false); rocHeld = false; }
     wantFc = 0;
     mgmtLen = 0;
