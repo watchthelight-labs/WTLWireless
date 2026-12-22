@@ -263,7 +263,7 @@ static void checksLinked(Core *d) {
     check(d->txsRecords == r0 + 2, "txs: two records of the AP in one packet are counted");
     check(d->txsLast[2] >> 16 == kApWcid && d->txsNss[1] == 2, "txs: the record is read at its own offset");
 
-    // quiet twins: another station, a format that is neither MPDU nor PPDU, and a packet that holds only the header
+    // quiet twins: another station, a PPDU record (format 2, dropped as in mt7925_mac_add_txs), and a packet that holds only the header
     r0 = d->txsRecords;
     TxsRec other = data;
     other.wcid = 7;
@@ -272,6 +272,26 @@ static void checksLinked(Core *d) {
     feedTxs(d, TxsPkt().add(other).add(badFmt));
     feedTxs(d, TxsPkt());
     check(d->txsRecords == r0, "txs: other WCID, format 2 and an empty packet change nothing");
+
+    // packet sizes: 16 + 48 n bytes hold n records (64, 112 and 160 bytes); a partial record at the end is not read
+    for (int n = 1; n <= 3; n++) {
+        TxsPkt pk;
+        for (int i = 0; i < n; i++) pk.add(data);
+        r0 = d->txsRecords;
+        feedTxs(d, pk);
+        check(pk.b.size() == 16u + 48u * n && d->txsRecords == r0 + n, n == 1 ? "txs: a 64 byte packet holds one record" :
+              n == 2 ? "txs: a 112 byte packet holds two records" : "txs: a 160 byte packet holds three records");
+    }
+    {
+        TxsPkt pk;
+        pk.add(data).add(data);
+        for (size_t cut : { size_t(63), size_t(111), size_t(15), size_t(100) }) {
+            r0 = d->txsRecords;
+            d->txStatus(pk.b.data(), (uint32_t)cut);
+            uint32_t want = cut >= 64 ? (uint32_t)((cut - 16) / 48) : 0;
+            check(d->txsRecords == r0 + want, "txs: a packet cut inside a record only counts the whole records before it");
+        }
+    }
 
     // tx count: format 0 takes bits 29:25, format 1 takes 31:24
     uint32_t c0 = d->txsCountSum;

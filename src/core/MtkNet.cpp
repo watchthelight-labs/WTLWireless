@@ -325,12 +325,14 @@ void WTLWireless::addbaDecline(const uint8_t *f, uint32_t flen) {
 // PKT_TYPE_TXS (mt7925_rx_check, mt7925_mac_add_txs_skb): 4-dword header, then 12-dword records (Connac3).
 // TXS0 rate (mode 9:6, nss 13:10, mcs 5:0), BW 31:29, format 24:23, ACK errors 18:16; TXS1 seqno 31:20,
 // power 7:0; TXS2 WCID 27:16, TX_DELAY 15:0; TXS3 PID 31:24, STBC bit 7; TXS5 tx count (29:25 fmt 0, 31:24 fmt 1).
+// Format 0 is the MPDU record (MT_TXS5_F0_*), format 1 the MPDU count and bytes record (MT_TXS5_F1_*), format 2 the PPDU
+// record (MT_TXS_PPDU_FMT in mt76_connac2_mac.h); mt7925_mac_add_txs drops everything above 1, and so does this.
 void WTLWireless::txStatus(const uint8_t *p, uint32_t len) {
     for (uint32_t o = 16; o + 48 <= len; o += 48) {
         uint32_t w[8];
         for (int i = 0; i < 8; i++) w[i] = le32(p + o + 4 * i);
         uint32_t fmt = (w[0] >> 23) & 3;
-        if (fmt > 1) continue;                                     // TXS_FORMAT: 0 MPDU, 1 PPDU
+        if (fmt > 1) continue;                                     // TXS_FORMAT: 0 and 1 are MPDU records, 2 is PPDU
         if ((w[3] >> 24) < TXS_PID_DATA) continue;                 // mt7925_mac_add_txs: no status was asked for
         if (((w[2] >> 16) & 0xfff) != AP_WCID) continue;
         txsRecords++;
