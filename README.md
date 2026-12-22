@@ -395,7 +395,9 @@ On macOS, with the Xcode Command Line Tools:
 ./build.sh                    # out/WTLWireless.kext with both plugins inside; prints the three sha256
 bash tests/run.sh             # host tests for the WPA2 code
 bash tests/native/run.sh      # channel encoding test of the Wi-Fi menu part
-tests/hwtrace/run.sh          # runs the bring-up against a fake MT7925 and records what the driver does to it
+bash tests/hwtrace/run.sh     # runs the bring-up against a fake MT7925 and records what the driver does to it
+bash tests/tools/run.sh       # firmware pins, the symbol check pattern, UTF-8 names of mtkwifi
+bash tests/report/run.sh      # mtk-report.sh against a fake Mac: nothing private may reach the archive
 tools/bundle/make-bundle.sh   # the release zip from out/
 ```
 
@@ -461,6 +463,7 @@ The long version, with the threading rules, why RX is polled and the warm-reboot
 | `tools/kcabi/` | dumps a build's kernel ABI and generates the headers |
 | `tools/bundle/`, `tools/recovery/` | the release zip and its Recovery folder |
 | `tests/` | host tests and the Python oracle for the WPA2 code; `tests/native/` for the channel encoding |
+| `tests/tools/`, `tests/report/` | host tests for the helper scripts and for the redaction of the report archive |
 | `tests/hwtrace/` | host harness: the real driver sources against a fake MT7925; `compare.sh <tag>` shows whether a change alters any register access or firmware command |
 
 ## Credits

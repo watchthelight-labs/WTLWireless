@@ -77,6 +77,9 @@ check: $(BIN)
 test:
 	bash tests/run.sh
 	bash tests/native/run.sh
+	bash tests/hwtrace/run.sh
+	bash tests/tools/run.sh
+	bash tests/report/run.sh
 
 clean:
 	rm -rf out
