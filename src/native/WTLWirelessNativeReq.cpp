@@ -277,7 +277,7 @@ IOReturn WTLWirelessNativeIf::gatedSetMac(OSObject *owner, void *mac, void *rc, 
 // +0x44. Header: +0 u32 ie_len, +4 u16 channel spec (d11ac: bits 0-7 center channel, 8-10 control sideband, 0x1000/0x1800/0x2000 = 20/40/80 MHz, 0xc000 = 5 GHz; MtkChanspec.h), +6 ssid[32],
 // +0x26 ssid_len, +0x27 channel, +0x29 bssid[6], +0x30 s32 rssi, +0x34 s32 noise, +0x38 u16 beacon interval, +0x3a u16
 // capability, +0x3c u32 (new on 25G241, read only when flag bit 18 is set: left 0), +0x40 u32 flags (2 always, 0x80 from a
-// beacon rather than a probe response, 0x4000 rssi valid). 24H32 had the flags at +0x3c and the IEs at +0x40 (itlmt7925Native).
+// beacon rather than a probe response, 0x4000 rssi valid, not set for the core's -127 = unknown). 24H32 had the flags at +0x3c and the IEs at +0x40 (itlmt7925Native).
 // Then 0xed, scan done, a 4-byte status (0 = ok), which WCLScanManager::scanDoneEventHandler ends the request with.
 namespace {
 const uint32_t kEventScanResult = 0xc9, kEventScanDone = 0xed;
@@ -295,7 +295,7 @@ void buildBeacon(uint8_t *m, const mtk_bss_info &b) {
     store<int32_t>(m, 0x30, b.rssi);
     store<uint16_t>(m, 0x38, b.beacon_interval);
     store<uint16_t>(m, 0x3a, b.capability);
-    store<uint32_t>(m, mtkabi::kBeaconFlags, 2u | (b.probe_resp ? 0u : 0x80u) | (b.rssi ? 0x4000u : 0u));
+    store<uint32_t>(m, mtkabi::kBeaconFlags, 2u | (b.probe_resp ? 0u : 0x80u) | (b.rssi != -127 ? 0x4000u : 0u));
     memcpy(m + kBeaconHeader, b.ie, ieLen);
 }
 } // namespace

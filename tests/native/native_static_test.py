@@ -89,6 +89,12 @@ def join_state_lost_on_refusal(src):
     return not ('joinDone = ' in tail and 'joinPolls = ' in tail)
 
 
+def rssi_flag_on_unknown(src):
+    """True when buildBeacon sets the rssi-valid flag from 'rssi != 0' and not from 'rssi != -127' (the core's unknown)."""
+    body = src[src.index('void buildBeacon('):]
+    body = body[:body.index('\n}\n')]
+    return '0x4000u' in body and '(b.rssi != -127 ? 0x4000u' not in body
+
 def main():
     nat = os.path.join(ROOT, 'src', 'native')
     sources = [open(os.path.join(nat, f), encoding='utf-8').read() for f in sorted(os.listdir(nat)) if f.endswith('.cpp')]
@@ -125,6 +131,9 @@ def main():
     check('sample: old join state put back when the core refuses is fine', not join_state_lost_on_refusal(keep_s))
     check('sample: old join state lost when the core refuses is caught', join_state_lost_on_refusal(lose_s))
     check('src/native: a refused join leaves the state of an active join alone', not join_state_lost_on_refusal(req))
+    check('sample: rssi flag from the unknown value is fine', not rssi_flag_on_unknown('void buildBeacon(){ f(b.rssi != -127 ? 0x4000u : 0u); }\n}\n'))
+    check('sample: rssi flag from nonzero is caught', rssi_flag_on_unknown('void buildBeacon(){ f(b.rssi ? 0x4000u : 0u); }\n}\n'))
+    check('src/native: a BSS with unknown rssi (-127) is not reported as having a valid one', not rssi_flag_on_unknown(req))
     check('src/native: setWCL_ASSOCIATE resets the join state before the core join', not join_state_after_core_join(req))
     return fails
 
