@@ -497,15 +497,20 @@ IOReturn WTLWirelessNativeIf::setWCL_ASSOCIATE(apple80211AssocCandidates *d) {
                                      nCand, p.bssid[0], p.bssid[1], p.bssid[2], p.bssid[3], p.bssid[4], p.bssid[5],
                                      b[0x222], b[0x223], b[0x224], b[0x225], b[0x226], b[0x227], b[0x228], b[0x229], b[0x22a], b[0x22b], b[0x22c], b[0x22d]);
     int rc = -2;
+    IOLockLock(lock);
+    bool oldDone = joinDone;
+    uint32_t oldPolls = joinPolls;
+    joinDone = false;                                 // before the core starts: its result can land at once (cbJoinResult)
+    joinPolls = 0;
+    IOLockUnlock(lock);
     if (coreLoop->runAction(gatedJoin, this, &p, &rc) != kIOReturnSuccess) rc = -2;
     bzero(&p, sizeof(p));
-    if (rc != 0) { nativeTrace(ctl, "assoc:core join=%d", rc); return rc == -1 ? kIOReturnBadArgument : kIOReturnNotReady; }
+    if (rc != 0) { IOLockLock(lock); joinDone = oldDone; joinPolls = oldPolls; IOLockUnlock(lock);   // refused: an earlier join keeps its state
+        nativeTrace(ctl, "assoc:core join=%d", rc); return rc == -1 ? kIOReturnBadArgument : kIOReturnNotReady; }
     IOLockLock(lock);
     wantSsidLen = (uint8_t)ssidLen;
     memcpy(wantSsid, b + 0x20, ssidLen);
-    joinDone = false;
     joinActive = true;
-    joinPolls = 0;
     joinsRequested++;
     IOLockUnlock(lock);
     return kIOReturnSuccess;

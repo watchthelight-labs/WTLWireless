@@ -4,6 +4,7 @@
 # Static checks of the native front end. The kext cannot be linked or run on the host, so these read the sources:
 #   1. every override that abi/<build>/iface_stubs.inc declares has exactly one definition for that build (generated stub or
 #      hand-written), counting the #if MTK_ABI_SEQUOIA blocks the way the compiler does (genhdr.py does not).
+#   3. setWCL_ASSOCIATE clears the join state before it starts the core's join, so a fast result is not lost.
 # Each check also runs on a small good and a small bad sample, to show that it stays quiet on correct code.
 import os, re, sys
 
@@ -56,6 +57,26 @@ def undefined_overrides(inc, sources, sequoia):
     have = gen + hand_written(sources, sequoia)
     return [n for n in names if have.count(n) != 1]
 
+def join_state_after_core_join(src):
+    """True when setWCL_ASSOCIATE resets joinDone only after it started the core join."""
+    body = src[src.index('::setWCL_ASSOCIATE('):]
+    body = body[:body.index('\n}\n')]
+    run = body.find('runAction(gatedJoin')
+    reset = body.find('joinDone = false')
+    return run >= 0 and (reset < 0 or reset > run)
+
+
+def join_state_lost_on_refusal(src):
+    """True when setWCL_ASSOCIATE clears the join state before the core join but does not put the old state back
+    when the core refuses the join (rc != 0), which would drop the result of a join that is still active."""
+    body = src[src.index('::setWCL_ASSOCIATE('):]
+    body = body[:body.index('\n}\n')]
+    refuse = body.find('if (rc != 0)')
+    if refuse < 0:
+        return True
+    tail = body[refuse:body.find('\n', refuse)]
+    return not ('joinDone = ' in tail and 'joinPolls = ' in tail)
+
 
 def main():
     nat = os.path.join(ROOT, 'src', 'native')
@@ -75,6 +96,17 @@ def main():
         bad = undefined_overrides(inc, sources, b.startswith('24'))
         check('abi/%s: every declared override has one definition' % b, not bad, ', '.join(bad))
 
+    # 3. join state
+    ok_s = '::setWCL_ASSOCIATE(x) {\n  joinDone = false;\n  runAction(gatedJoin, a);\n}\n'
+    bad_s = '::setWCL_ASSOCIATE(x) {\n  runAction(gatedJoin, a);\n  joinDone = false;\n}\n'
+    check('sample: join state reset before the core join is fine', not join_state_after_core_join(ok_s))
+    check('sample: join state reset after the core join is caught', join_state_after_core_join(bad_s))
+    keep_s = '::setWCL_ASSOCIATE(x) {\n  joinDone = false;\n  runAction(gatedJoin, a);\n  if (rc != 0) { lock; joinDone = oldDone; joinPolls = oldPolls; unlock; return 1; }\n}\n'
+    lose_s = '::setWCL_ASSOCIATE(x) {\n  joinDone = false;\n  runAction(gatedJoin, a);\n  if (rc != 0) { return 1; }\n}\n'
+    check('sample: old join state put back when the core refuses is fine', not join_state_lost_on_refusal(keep_s))
+    check('sample: old join state lost when the core refuses is caught', join_state_lost_on_refusal(lose_s))
+    check('src/native: a refused join leaves the state of an active join alone', not join_state_lost_on_refusal(req))
+    check('src/native: setWCL_ASSOCIATE resets the join state before the core join', not join_state_after_core_join(req))
     return fails
 
 if __name__ == '__main__':
