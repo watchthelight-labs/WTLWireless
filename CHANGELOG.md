@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+Tests only, no change to the driver or the kext.
+
+- `tests/hwtrace` can fail every allocation, wait and firmware reply of the bring-up once (1134 places, one run each), and
+  can take the card off the bus from every register access on (2217 points). A run passes when the driver stops and says so,
+  recovers, or leaves a trace; a crash, a hang, a leaked object or DMA block and DMA left enabled after `stop()` fail it.
+  Cases that are accepted are in `tests/hwtrace/fault-accepted.txt`, each with its reason. `run.sh` runs the sweep (about 90 s).
+- It found one defect, not fixed here: when the card is gone during `hwStart` or `reload`, `ringReset` takes `0xffff` as the
+  ring index from the dma_idx register and `rxArm` writes descriptors at that index, far outside the ring. Reproduce with
+  `hwtrace out.txt --gone 40`. The list has an entry for it that comes out with the fix.
+- `tests/hwtrace/chips.sh` checks every row of the chip table (unique IDs, firmware blobs, fixed map, RX rings and interrupt
+  bits, prefetch table, reset path, capabilities).
+- `fault-selftest.sh` and `chips-selftest.sh` give a copy of the sources one deliberate defect and require that it is caught.
+
 ## 0.15.5 (2026-11-26): 5.9 GHz power limits, firmware command status
 
 Two small changes in the core, both taken from what mt76 changed in November 2026. The Wi-Fi menu part and the Bluetooth
