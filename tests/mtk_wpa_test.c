@@ -23,7 +23,8 @@ static void unhex(const char *h, uint8_t *out, size_t n) {
 static void expect_hex(const char *name, const uint8_t *got, size_t n, const char *want) {
     uint8_t w[256];
     checks++;
-    unhex(want, w, n);
+    if (strlen(want) == 2 * n) unhex(want, w, n);                 // a short literal is a failure, not an over-read
+    else memset(w, 0, sizeof(w));
     if (strlen(want) != 2 * n || memcmp(got, w, n)) {
         failures++;
         printf("FAIL %s\n  got  ", name);
