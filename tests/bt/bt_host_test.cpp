@@ -215,6 +215,27 @@ int main() {
         CHECK("FUNC_CTRL answer with a status word: published as it is", bt->prop("MtkBtFuncCtrlStatus") == std::to_string(0x0404) && bt->prop("MtkBtFuncCtrlLen") == "9");
         finish(bt, p);
     }
+    // 6. the log is written by the worker and by the power off thread
+    {
+        resetWorld(Script{});
+        FakeIntf *p = new FakeIntf;
+        p->blockOpen = true;                                          // the worker waits in open and says nothing meanwhile
+        void *mem = calloc(1, sizeof(WTLWirelessBt) + 4096);          // room behind the object: an overflow must not hit the heap
+        WTLWirelessBt *bt = new (mem) WTLWirelessBt;
+        bt->start(p);
+        waitFor([&] { return p->inOpen.load(); });
+        bt->loglen = 1300;
+        memset(bt->log, 'x', 1300);
+        gSlowCopy = true;
+        std::thread a([&] { bt->say("%0150d", 1); });
+        std::thread b([&] { bt->say("%0150d", 2); });
+        a.join(); b.join();
+        gSlowCopy = false;
+        CHECK("log: two writers near the end stay inside the buffer", bt->loglen < sizeof(bt->log));
+        bt->stopping = true;
+        p->gate = true;
+        waitWorkers();
+    }
     printf("%s\n", fails ? "bt host test: FAILED" : "bt host test: all ok");
     return fails ? 1 : 0;
 }

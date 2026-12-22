@@ -152,6 +152,7 @@ private:
     IOUSBHostPipe *intrPipe = nullptr;
     IOBufferMemoryDescriptor *intrBuf = nullptr;
     IOLock *lock = nullptr;            // one USB session at a time: the worker, or the FUNC_CTRL 0 at shutdown
+    IOLock *logLock = nullptr;         // log / loglen: the worker and the power off thread both say things
     IONotifier *pmNotifier = nullptr;  // IOPMrootDomain priority interest (power off / restart)
     uint8_t *cmd = nullptr, *ev = nullptr;
     volatile bool stopping = false, intrStop = false, intrBusy = false, opened = false;
@@ -222,13 +223,17 @@ void WTLWirelessBt::vsay(bool error, const char *fmt, va_list ap) {
     if (error)
         setProperty("MtkBtLastError", line);
     size_t n = strlen(line);
-    if (loglen + n + 2 >= sizeof(log))   // keep the beginning, that is where things go wrong
-        return;
-    memcpy(log + loglen, line, n);
-    loglen += n;
-    log[loglen++] = ';';
-    log[loglen] = 0;
-    setProperty("MtkBtLog", log);
+    if (logLock)
+        IOLockLock(logLock);
+    if (loglen + n + 2 < sizeof(log)) {   // keep the beginning, that is where things go wrong
+        memcpy(log + loglen, line, n);
+        loglen += n;
+        log[loglen++] = ';';
+        log[loglen] = 0;
+        setProperty("MtkBtLog", log);
+    }
+    if (logLock)
+        IOLockUnlock(logLock);
 }
 
 IOReturn WTLWirelessBt::ctrl(uint8_t type, uint8_t req, uint16_t value, uint16_t index, void *buf, uint16_t len, uint32_t *done) {
@@ -849,7 +854,8 @@ bool WTLWirelessBt::start(IOService *provider) {
     cmd = static_cast<uint8_t *>(IOMallocZero(kCmdBufSize));
     ev = static_cast<uint8_t *>(IOMallocZero(kEvBufSize));
     lock = IOLockAlloc();
-    if (!cmd || !ev || !lock)
+    logLock = IOLockAlloc();
+    if (!cmd || !ev || !lock || !logLock)
         return false;
     setProperty("MtkBtVersion", "0.15.5");
     setProperty("MtkBtFirmware", mtk_bt_fw_name);
@@ -901,6 +907,8 @@ void WTLWirelessBt::free() {
         IOFree(ev, kEvBufSize);
     if (lock)
         IOLockFree(lock);
+    if (logLock)
+        IOLockFree(logLock);
     IOService::free();
 }
 
