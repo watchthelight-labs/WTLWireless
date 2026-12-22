@@ -79,9 +79,34 @@ def firmware_tests(out):
     check('tools/gen_firmware.py' in rule, 'Makefile: the generator is a prerequisite too')
 
 
+def symbol_tests(out):
+    """tools/forbidden-symbols.txt through grep -E -f, the way build.sh and make check use it"""
+    import subprocess
+    pat = str(ROOT / 'tools' / 'forbidden-symbols.txt')
+    bad = ['___cxa_atexit', '__cxa_pure_virtual', '__ZTVN10__cxxabiv117__class_type_infoE', '__Znwm', '__ZdlPv',
+           '___gxx_personality_v0', '__Unwind_Resume', '___cxa_guard_acquire']
+    good = ['_kmod_info', '__ZN8OSObject4initEv', '_IOLog', '__ZN11IOUserClient10gMetaClassE', '_memcpy', '_bzero',
+            '__ZN9IOService5startEPS_']
+    def hits(lines):
+        r = subprocess.run(['grep', '-E', '-f', pat], input='\n'.join(lines) + '\n', capture_output=True, text=True)
+        return r.stdout.split()
+    got = hits(bad)
+    check(got == bad, 'forbidden symbols: all %d C++ runtime names match' % len(bad))
+    check(hits(good) == [], 'forbidden symbols: kernel and ordinary names stay quiet')
+    # llvm-nm -u prints a column before the name; the Makefile keeps the last field only
+    cols = ['                 U ' + n for n in bad + good]
+    last = [c.split()[-1] for c in cols]
+    check(hits(last) == bad, 'forbidden symbols: names taken from padded llvm-nm lines match the same way')
+    check(hits(cols) == [], 'forbidden symbols: the padded lines themselves are why the old anchored pattern never fired')
+    mk = (ROOT / 'Makefile').read_text(encoding='utf-8')
+    sh = (ROOT / 'build.sh').read_text(encoding='utf-8')
+    check('forbidden-symbols.txt' in mk and 'forbidden-symbols.txt' in sh, 'Makefile and build.sh use the same pattern file')
+
+
 def main():
     out = Path(sys.argv[1])
     firmware_tests(out)
+    symbol_tests(out)
     print('%d checks failed' % len(fails) if fails else 'tools tests: all checks passed')
     return 1 if fails else 0
 

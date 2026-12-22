@@ -65,12 +65,13 @@ out/linux/$(NAME).kext/Contents/Info.plist: src/core/Info.plist
 	@mkdir -p $(dir $@)
 	cp $< $@
 
-# offline sanity: MH_KEXT_BUNDLE, kmod_info present, no C++ runtime symbols the kernel lacks
+# offline sanity: MH_KEXT_BUNDLE, kmod_info present, no C++ runtime symbols the kernel lacks (the list is shared with build.sh;
+# llvm-nm puts a U column before the name, Apple nm does not, so only the last field is looked at)
 check: $(BIN)
 	@llvm-objdump --macho --private-header $(BIN) | grep -q KEXTBUNDLE && echo "filetype: MH_KEXT_BUNDLE"
 	@llvm-nm $(BIN) | grep -q ' _kmod_info' && echo "kmod_info: present"
 	@echo "undefined symbols: $$(llvm-nm -u $(BIN) | wc -l)"
-	@! llvm-nm -u $(BIN) | grep -E '^_{2,3}(cxa_|Unwind|gxx_)' || (echo "FAIL: C++ runtime symbols the kernel does not export"; false)
+	@! llvm-nm -u $(BIN) | awk '{print $$NF}' | grep -E -f tools/forbidden-symbols.txt || (echo "FAIL: C++ runtime symbols the kernel does not export"; false)
 
 # host tests (clang, UBSan, Python oracle); they write only to out/tests/
 test:
