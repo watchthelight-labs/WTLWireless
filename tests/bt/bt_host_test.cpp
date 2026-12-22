@@ -252,6 +252,52 @@ int main() {
         CHECK("no MtkBt class: starts and loads", good->prop("MtkBtState") == "ready" && q->prop("MtkBtConflict") == "");
         finish(good, q);
     }
+    // 8. stop() while the worker waits for another client to let go of the interface (no 7925 seen yet)
+    {
+        resetWorld(Script{});
+        gFakeTime = false;
+        FakeIntf *p = new FakeIntf;
+        p->blockOpen = true;
+        WTLWirelessBt *bt = new WTLWirelessBt;
+        bt->start(p);
+        waitFor([&] { return p->inOpen.load(); });
+        std::thread opener([&] { std::this_thread::sleep_for(std::chrono::milliseconds(300)); p->gate = true; });
+        bt->stop(p);
+        CHECK("stop() with the worker in open: waits until the worker is out of the interface", gThreadsRunning == 0 || !p->inOpen);
+        p->release();                                                 // the owner of the provider lets go of it
+        CHECK("provider is still alive while the driver exists", !p->freed);
+        opener.join();
+        waitWorkers();
+        bt->release();
+        CHECK("worker never touched the provider after it was freed", p->uaf == 0);
+        CHECK("provider is released with the driver", p->freed);
+        gFakeTime = true;
+    }
+    // 9. stop() with a worker that stays busy waits for it once, not twice (funcOff and waitForWorker share the 5 s)
+    {
+        resetWorld(Script{});
+        FakeIntf *p = new FakeIntf;
+        p->blockOpen = true;
+        WTLWirelessBt *bt = new WTLWirelessBt;
+        bt->start(p);
+        waitFor([&] { return p->inOpen.load(); });
+        bt->chipSeen = true;                                          // as if a 7925 had been seen: funcOff tries the lock too
+        uint64_t t0 = gNowNs.load();
+        std::thread opener([&] { std::this_thread::sleep_for(std::chrono::milliseconds(300)); p->gate = true; });
+        bt->stop(p);
+        uint64_t waitedMs = (gNowNs.load() - t0) / 1000000ull;
+        CHECK("stop() with a busy worker: waits about 5 s at most, not 10", waitedMs >= 4900 && waitedMs <= 5500);
+        opener.join();
+        waitWorkers();
+        p->release();
+        bt->release();
+        resetWorld(Script{});
+        FakeIntf *q; WTLWirelessBt *good = startAndWait(q);
+        uint64_t g0 = gNowNs.load();
+        good->stop(q);
+        CHECK("stop() with an idle worker: does not wait", (gNowNs.load() - g0) / 1000000ull < 1000);
+        good->release();
+    }
     printf("%s\n", fails ? "bt host test: FAILED" : "bt host test: all ok");
     return fails ? 1 : 0;
 }

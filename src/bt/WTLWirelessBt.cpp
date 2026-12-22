@@ -148,7 +148,7 @@ public:
     void free() override;
 
 private:
-    IOUSBHostInterface *intf = nullptr;
+    IOUSBHostInterface *intf = nullptr;   // retained in start(), released in free(): the worker may outlive stop()
     IOUSBHostPipe *intrPipe = nullptr;
     IOBufferMemoryDescriptor *intrBuf = nullptr;
     IOLock *lock = nullptr;            // one USB session at a time: the worker, or the FUNC_CTRL 0 at shutdown
@@ -179,7 +179,8 @@ private:
     bool openInterface(uint32_t timeoutMs);
     bool beginSession(uint32_t timeoutMs);
     void endSession();
-    void funcOff(const char *why);
+    bool funcOff(const char *why);
+    void waitForWorker();
     static IOReturn pmHandler(void *target, void *ref, UInt32 type, IOService *provider, void *arg, vm_size_t size);
     void findEndpoints();
     IOReturn ctrl(uint8_t type, uint8_t req, uint16_t value, uint16_t index, void *buf, uint16_t len, uint32_t *done);
@@ -763,15 +764,16 @@ int WTLWirelessBt::funcOn() {
 // system power off / restart or in stop(), only when a 7925 was seen and nobody else (bluetoothd) has the
 // interface open; by the time IOPMrootDomain calls its priority clients for a halt, launchd has already ended
 // bluetoothd, so the interface is normally free. Best effort: every failure is logged and skipped.
-void WTLWirelessBt::funcOff(const char *why) {
+// Returns true when it gave up waiting for the worker's lock (stop() then does not wait a second time).
+bool WTLWirelessBt::funcOff(const char *why) {
     if (!lock || !intf || !chipSeen || offDone)
-        return;
+        return false;
     // stopping is already set, so a worker that is still loading gives up at its next transfer and lets go
     uint64_t deadline = nowMs() + kOffLockWaitMs;
     while (!IOLockTryLock(lock)) {
         if (nowMs() >= deadline) {
             fail("%s: worker still busy, func ctrl 0 skipped", why);
-            return;
+            return true;
         }
         IOSleep(10);
     }
@@ -796,6 +798,24 @@ void WTLWirelessBt::funcOff(const char *why) {
         }
     }
     offPath = false;
+    IOLockUnlock(lock);
+    return false;
+}
+
+// stop() must not return while the worker still has the interface in a call. funcOff covers a worker that is loading a 7925;
+// this covers the rest (waiting in open, reading the chip id of another chip). stopping is set, so the worker leaves at its
+// next step: one open attempt (200 ms) or one control transfer (1 s). The lock is the worker's for its whole run.
+void WTLWirelessBt::waitForWorker() {
+    if (!lock)
+        return;
+    uint64_t deadline = nowMs() + kOffLockWaitMs;
+    while (!IOLockTryLock(lock)) {
+        if (nowMs() >= deadline) {
+            fail("stop: worker still busy after %u ms", kOffLockWaitMs);
+            return;
+        }
+        IOSleep(10);
+    }
     IOLockUnlock(lock);
 }
 
@@ -862,12 +882,14 @@ bool WTLWirelessBt::start(IOService *provider) {
     }
     if (!IOService::start(provider))
         return false;
-    intf = OSDynamicCast(IOUSBHostInterface, provider);
-    if (!intf)
+    IOUSBHostInterface *pi = OSDynamicCast(IOUSBHostInterface, provider);
+    if (!pi)
         return false;
-    const StandardUSB::InterfaceDescriptor *id = intf->getInterfaceDescriptor();
+    const StandardUSB::InterfaceDescriptor *id = pi->getInterfaceDescriptor();
     if (!id || id->bInterfaceNumber != 0)
         return false;
+    pi->retain();   // the worker keeps using it until it has seen stopping, possibly after stop() and detach
+    intf = pi;
     cmd = static_cast<uint8_t *>(IOMallocZero(kCmdBufSize));
     ev = static_cast<uint8_t *>(IOMallocZero(kEvBufSize));
     lock = IOLockAlloc();
@@ -912,12 +934,14 @@ void WTLWirelessBt::stop(IOService *provider) {
     }
     // kextunload with the device still there: turn the function off like btmtk_usb_shutdown. When the provider is
     // going away (unplug, re-enumeration) it is inactive and funcOff skips.
-    funcOff("stop");
+    if (!funcOff("stop"))   // when funcOff already waited the full time for the worker, do not wait again
+        waitForWorker();
     IOService::stop(provider);
 }
 
 void WTLWirelessBt::free() {
     OSSafeReleaseNULL(intrBuf);
+    OSSafeReleaseNULL(intf);
     if (cmd)
         IOFree(cmd, kCmdBufSize);
     if (ev)
