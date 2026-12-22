@@ -1,0 +1,90 @@
+# <wtl> project: wtlwireless | file: tests/tools/test_tools.py | author: watchthelight </wtl>
+"""Tests for tools/gen_firmware.py, tools/gen_bt_firmware.py and the firmware rule of the Makefile."""
+import hashlib
+import importlib.util
+import os
+import re
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent.parent
+sys.dont_write_bytecode = True
+fails = []
+
+
+def check(ok, what):
+    print(('ok   ' if ok else 'FAIL ') + what)
+    if not ok:
+        fails.append(what)
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, str(ROOT / 'tools' / (name + '.py')))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def generate(mod, fw, dst):
+    """run main() of a generator against the firmware folder fw; returns the exit message or None"""
+    mod.FW = Path(fw) if mod.__name__ == 'gen_firmware' else Path(fw) / 'mt7925'
+    try:
+        mod.main(str(dst))
+    except SystemExit as e:
+        return str(e.code)
+    return None
+
+
+def swap_blob(fw, chip, name):
+    """a different blob with a SHA256SUMS line that agrees with it"""
+    p = Path(fw) / chip / name
+    data = p.read_bytes() + b'x'
+    p.write_bytes(data)
+    sums = Path(fw) / chip / 'SHA256SUMS'
+    lines = []
+    for line in sums.read_text(encoding='utf-8').splitlines():
+        if line.split()[-1].lstrip('*') == name:
+            line = hashlib.sha256(data).hexdigest() + '  ' + name
+        lines.append(line)
+    sums.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+
+
+def firmware_tests(out):
+    work = tempfile.mkdtemp(dir=out)
+    gen = load('gen_firmware')
+    for blob in gen.BLOBS:
+        sym, chip, name = blob[:3]  # three fields before the pins, four after
+        fw = os.path.join(work, 'fw-' + name)
+        shutil.copytree(str(ROOT / 'firmware'), fw)
+        if sym == gen.BLOBS[0][0]:
+            check(generate(gen, fw, Path(work) / 'ok.c') is None, 'gen_firmware: the pinned blobs are taken')
+        swap_blob(fw, chip, name)
+        msg = generate(load('gen_firmware'), fw, Path(work) / 'swapped.c')
+        check(msg is not None and 'pinned prefix' in msg, 'gen_firmware: %s swapped together with SHA256SUMS is refused' % name)
+    fw = os.path.join(work, 'fw-bt')
+    shutil.copytree(str(ROOT / 'firmware'), fw)
+    swap_blob(fw, 'mt7925', 'BT_RAM_CODE_MT7925_1_1_hdr.bin')
+    msg = generate(load('gen_bt_firmware'), fw, Path(work) / 'bt.c')
+    check(msg is not None and 'pinned prefix' in msg, 'gen_bt_firmware: the same swap is refused (the reference behaviour)')
+
+    # the Makefile rule must name every blob, or a changed blob does not regenerate the file
+    mk = (ROOT / 'Makefile').read_text(encoding='utf-8').replace('\\\n', ' ')
+    rule = re.search(r'^out/gen/MtkFirmware\.c:(.*)$', mk, re.M).group(1).split()
+    for blob in gen.BLOBS:
+        chip, name = blob[1:3]
+        check('firmware/%s/%s' % (chip, name) in rule, 'Makefile: %s is a prerequisite of out/gen/MtkFirmware.c' % name)
+    check('tools/gen_firmware.py' in rule, 'Makefile: the generator is a prerequisite too')
+
+
+def main():
+    out = Path(sys.argv[1])
+    firmware_tests(out)
+    print('%d checks failed' % len(fails) if fails else 'tools tests: all checks passed')
+    return 1 if fails else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -50,8 +50,10 @@ out/linux/obj/kmod_info.o: src/kmod_info.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -DKEXT_ID=$(KEXT_ID) -DKEXT_VERSION='"$(KEXT_VERSION)"' -c $< -o $@
 
-# firmware blobs from linux-firmware, checked against the SHA256SUMS in firmware/mt7925 and firmware/mt7927
-out/gen/MtkFirmware.c: tools/gen_firmware.py firmware/mt7925/SHA256SUMS firmware/mt7927/SHA256SUMS
+# firmware blobs from linux-firmware, checked against the SHA256SUMS in firmware/mt7925 and firmware/mt7927 and the pins in the script
+out/gen/MtkFirmware.c: tools/gen_firmware.py firmware/mt7925/SHA256SUMS firmware/mt7927/SHA256SUMS \
+        firmware/mt7925/WIFI_MT7925_PATCH_MCU_1_1_hdr.bin firmware/mt7925/WIFI_RAM_CODE_MT7925_1_1.bin \
+        firmware/mt7927/WIFI_MT6639_PATCH_MCU_2_1_hdr.bin firmware/mt7927/WIFI_RAM_CODE_MT6639_2_1.bin
 	python3 tools/gen_firmware.py $@
 
 $(BIN): $(OBJS)
