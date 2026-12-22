@@ -273,6 +273,7 @@ bool WTLWireless::start(IOService *provider) {
         {kIOPMPowerStateVersion1, kIOPMPowerOn, kIOPMPowerOn, kIOPMPowerOn, 0, 0, 0, 0, 0, 0, 0, 0},
     };
     PMinit();
+    pmInited = true;
     provider->joinPMtree(this);
     pmJoined = registerPowerDriver(this, powerStates, 2) == kIOReturnSuccess;
     setProperty("MtkPmJoined", pmJoined);
@@ -303,14 +304,19 @@ void WTLWireless::systemWillShutdown(IOOptionBits specifier) {
 }
 
 void WTLWireless::stop(IOService *provider) {
-    if (pmJoined) {
+    if (pmInited) {                             // PMinit ran even when registerPowerDriver failed
         PMstop();
-        pmJoined = false;
+        pmInited = pmJoined = false;
     }
     if (timer) {
         timer->cancelTimeout();
         if (workLoop) workLoop->removeEventSource(timer);
         OSSafeReleaseNULL(timer);
+    }
+    if (feFallbackCall) {
+        // thread_call_cancel_wait is private to Apple's kexts: cancel, and when the call already runs wait for its flag
+        if (thread_call_cancel(feFallbackCall)) feFallbackBusy = false;
+        for (int i = 0; i < 600 && feFallbackBusy; i++) IOSleep(100);     // startFrontEnd can take seconds
     }
     secReset();
     mtk_zero(wantPmk, sizeof(wantPmk));

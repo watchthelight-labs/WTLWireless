@@ -437,7 +437,8 @@ private:
     // W6 data path; the network interface belongs to the front end (fe, set through the ops table)
     IOWorkLoop *workLoop = nullptr;
     IOTimerEventSource *timer = nullptr;
-    bool pmJoined = false, quiesced = false;   // power plane membership (systemWillShutdown), quiesce done once
+    volatile bool feFallbackBusy = false;      // the fallback thread call is queued or running (stop() waits for it)
+    bool pmInited = false, pmJoined = false, quiesced = false;   // power plane membership (systemWillShutdown), quiesce done once
     // attach recovery and the link supervisor (MtkSuper.c)
     uint32_t attachRecover = 0, attachFlr = 0, flrUnsupported = 0;
     mtk_super super = {};

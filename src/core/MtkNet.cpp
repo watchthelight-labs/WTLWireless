@@ -849,6 +849,7 @@ void WTLWireless::frontEndService() {
     setProperty("MtkFrontEndFallback", feDeclined ? "native front end declined, Ethernet front end started"
                                        : feClaimed ? "native front end claimed the core but did not register in 90 s, Ethernet front end started"
                                                    : "native front end did not register in time, Ethernet front end started");
+    feFallbackBusy = true;                      // cleared by the thread, or by stop() when it cancels the call in time
     thread_call_enter(feFallbackCall);
 }
 
@@ -858,6 +859,7 @@ void WTLWireless::feFallbackThread(void *owner, void *) {
     self->setNum("MtkW0FrontEnd", (uint32_t)fr);
     self->step(fr ? "W6 fail: Ethernet front end (WTLWirelessEth) did not start after the native fallback"
                   : "W6 interface attached by the fallback (link down until a network is joined)");
+    self->feFallbackBusy = false;
 }
 
 // The front end is a child in the service plane, found by class name so the core needs no WTLWirelessEth header.
