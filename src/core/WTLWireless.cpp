@@ -116,6 +116,7 @@ bool WTLWireless::start(IOService *provider) {
             if (!s || !s->getLength() || s->getLength() > 32) continue;
             strlcpy(autoOpenSsids[nAutoOpenSsids++], s->getCStringNoCopy(), 33);
         }
+        removeProperty("MtkAutoOpenSsids");     // do not leave configured network names readable in the registry
     }
     // MtkAutoNetworks: WPA2 networks for a machine without the native menu (installer, other macOS builds); each entry
     // {Ssid, Pmk} with the PMK as 64 hex digits (mtkwifi pmk prints one), never a passphrase
@@ -142,6 +143,8 @@ bool WTLWireless::start(IOService *provider) {
     if (stallSec > 600) stallSec = 600;
     mtk_super_init(&super, stallSec * 1000);
     setNum("MtkStallSec", stallSec);
+    uint32_t dbgMacArg = 0;
+    if (PE_parse_boot_argn("mtkdbgmac", &dbgMacArg, sizeof(dbgMacArg))) dbgMac = dbgMacArg == 1;
     uint32_t rxDropArg = 0;                     // AWDL phase 0 instrumentation, off unless the boot-arg says 1
     PE_parse_boot_argn("mtkrxdrop", &rxDropArg, sizeof(rxDropArg));
     rxDropOn = rxDropArg == 1;
