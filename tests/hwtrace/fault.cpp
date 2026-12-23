@@ -12,8 +12,11 @@
 #include "fault.h"
 #include "core_class.h"
 #include <hw_shim.h>
+#include <errno.h>
 #include <fnmatch.h>
+#include <poll.h>
 #include <signal.h>
+#include <unistd.h>
 #include <sys/wait.h>
 #include <fcntl.h>
 #include <time.h>
@@ -180,8 +183,14 @@ void referenceChild() {
     putLine("CLEAN " + join(e.bad));
 }
 
-// Run fn in a child with its output on a pipe; returns what the child wrote and its exit state
-std::string inChild(void (*fn)(void *), void *arg, int timeoutSec, int *status) {
+struct Child {
+    pid_t pid;
+    int fd;          // what the child writes
+    size_t index;    // which case it runs
+};
+
+// Run fn in a child with its output on a pipe
+Child startChild(void (*fn)(void *), void *arg, int timeoutSec) {
     int fds[2];
     if (pipe(fds)) { perror("pipe"); exit(2); }
     pid_t pid = fork();
@@ -198,15 +207,32 @@ std::string inChild(void (*fn)(void *), void *arg, int timeoutSec, int *status) 
         _exit(0);
     }
     close(fds[1]);
-    std::string out;
+    return { pid, fds[0], 0 };
+}
+
+// One read of what a child wrote; false at its end (the child is collected then)
+bool readChild(const Child &c, std::string &out) {
     char buf[4096];
-    ssize_t n;
-    while ((n = read(fds[0], buf, sizeof buf)) > 0) out.append(buf, (size_t)n);
-    close(fds[0]);
-    int st = 0;
-    waitpid(pid, &st, 0);
-    *status = st;
+    ssize_t n = read(c.fd, buf, sizeof buf);
+    if (n > 0) { out.append(buf, (size_t)n); return true; }
+    if (n < 0 && errno == EINTR) return true;
+    close(c.fd);
+    waitpid(c.pid, nullptr, 0);
+    return false;
+}
+
+std::string inChild(void (*fn)(void *), void *arg, int timeoutSec) {
+    std::string out;
+    Child c = startChild(fn, arg, timeoutSec);
+    while (readChild(c, out)) {}
     return out;
+}
+
+// How many cases run at the same time: one per processor, at most 16. HWTRACE_FAULT_JOBS=n sets it.
+size_t caseJobs() {
+    const char *e = getenv("HWTRACE_FAULT_JOBS");
+    long n = e ? atol(e) : sysconf(_SC_NPROCESSORS_ONLN);
+    return n < 1 ? 1 : n > 16 && !e ? 16 : (size_t)n;
 }
 
 const char *g_covPath = nullptr;
@@ -218,6 +244,35 @@ void caseChild(void *) {
 }
 
 void refChild(void *) { referenceChild(); if (g_covPath) hw_cov_append(g_covPath); }
+
+// Run the cases of one kind (HW_F_KINDS: gone) at the points given, each in its own child, several at a time. The results
+// come back in the order of the points, so the report is the same however many run at once.
+std::vector<std::string> runCases(int kind, const std::vector<long> &at, int timeoutSec) {
+    std::vector<std::string> out(at.size());
+    std::vector<Child> running;
+    const size_t most = caseJobs();
+    size_t next = 0;
+    while (next < at.size() || !running.empty()) {
+        for (; next < at.size() && running.size() < most; next++) {
+            g_hwf = HwFault();
+            if (kind == HW_F_KINDS) g_hwf.goneAfter = at[next];
+            else { g_hwf.kind = kind; g_hwf.target = (int)at[next]; }
+            Child c = startChild(caseChild, nullptr, timeoutSec);
+            c.index = next;
+            running.push_back(c);
+        }
+        std::vector<pollfd> p;
+        for (const Child &c : running) p.push_back({ c.fd, POLLIN, 0 });
+        if (poll(p.data(), (nfds_t)p.size(), -1) < 0) {
+            if (errno == EINTR) continue;
+            perror("poll");
+            exit(2);
+        }
+        for (size_t i = running.size(); i-- > 0;)
+            if (p[i].revents && !readChild(running[i], out[running[i].index])) running.erase(running.begin() + (long)i);
+    }
+    return out;
+}
 
 // ---------------------------------------------------------------- the list of accepted outcomes
 
@@ -312,8 +367,7 @@ int fault_sweep(const char *acceptedFile, bool listOnly, int stride, const char 
     auto wanted = [&](const char *kind) { return !only || strstr(only, kind) != nullptr; };
     double t0 = now();
 
-    int st = 0;
-    std::string out = inChild(refChild, nullptr, 60, &st);
+    std::string out = inChild(refChild, nullptr, 60);
     for (const std::string &l : lines(out)) {
         if (l.compare(0, 4, "REF ") == 0) {
             int up = 0;
@@ -403,26 +457,19 @@ int fault_sweep(const char *acceptedFile, bool listOnly, int stride, const char 
     for (int k = 0; k < HW_F_KINDS; k++) {
         if (!wanted(kKindName[k])) continue;
         double tk = now();
-        for (int n = 1; n <= g_ref.counts[k]; n++) {
-            g_hwf = HwFault();
-            g_hwf.kind = k;
-            g_hwf.target = n;
-            std::string o = inChild(caseChild, nullptr, caseTimeout, &st);
-            judge(kKindName[k], n, o);
-        }
+        std::vector<long> at;
+        for (int n = 1; n <= g_ref.counts[k]; n++) at.push_back(n);
+        std::vector<std::string> res = runCases(k, at, caseTimeout);
+        for (size_t i = 0; i < at.size(); i++) judge(kKindName[k], (int)at[i], res[i]);
         printf("fault sweep: %-5s %4d points, %.1f s\n", kKindName[k], g_ref.counts[k], now() - tk);
         fflush(stdout);
     }
     double tg = now();
-    int goneRuns = 0;
-    for (long n = 0; wanted("gone") && n < g_ref.accesses; n += stride) {
-        g_hwf = HwFault();
-        g_hwf.goneAfter = n;
-        std::string o = inChild(caseChild, nullptr, caseTimeout, &st);
-        judge("gone", (int)n, o);
-        goneRuns++;
-    }
-    printf("fault sweep: gone  %4d points (every %d of %ld register accesses), %.1f s\n", goneRuns, stride, g_ref.accesses, now() - tg);
+    std::vector<long> gone;
+    for (long n = 0; wanted("gone") && n < g_ref.accesses; n += stride) gone.push_back(n);
+    std::vector<std::string> goneRes = runCases(HW_F_KINDS, gone, caseTimeout);
+    for (size_t i = 0; i < gone.size(); i++) judge("gone", (int)gone[i], goneRes[i]);
+    printf("fault sweep: gone  %4zu points (every %d of %ld register accesses), %.1f s\n", gone.size(), stride, g_ref.accesses, now() - tg);
 
     // the list: an entry that no case needs is a note that has become wrong
     int stale = 0;
