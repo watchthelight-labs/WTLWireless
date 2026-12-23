@@ -30,6 +30,7 @@ void WTLWireless::secReset() {
     pendingGtkLen = pendingGtkId = 0;
     eapolSlot = -1;
     eapolQHead = eapolQTail = 0;
+    gtkInstalled = false;
 }
 
 // Associated to a WPA2-PSK network: arm the supplicant with the PMK, our RSN element (the one in the association
@@ -42,6 +43,7 @@ void WTLWireless::secStart() {
     mtk_supp_init(&supp, &ops, wantPmk, tgtBssid, mac, own, ownLen, tgtRsnIe, tgtRsnIeLen);
     suppActive = true;
     ptkInstalled = false;
+    gtkInstalled = false;
     portOpen = false;
     pendingTkSet = pendingGtkSet = false;
     eapolSlot = -1;
@@ -123,7 +125,10 @@ bool WTLWireless::secInstallService() {
         if (rg) { secInstallFails++; joinFail(MTK_JOIN_KEY_INSTALL); return false; }
         uint64_t rsc = 0;                                         // Key RSC: the group PN the AP has reached
         for (int i = 5; i >= 0; i--) rsc = rsc << 8 | pendingGtkRsc[i];
-        for (int i = 8; i < 16; i++) rxPn[i] = rsc;
+        if (!gtkInstalled) mtk_gkeys_reset(&gkeys);               // first group key of this association
+        int first = mtk_gkeys_install(&gkeys, gtkId, !gtkInstalled);
+        for (int i = 0; i < 8; i++) rxPn[first + i] = rsc;        // only this key's counters; the old key keeps its own
+        gtkInstalled = true;
         secInstalls++;
     }
     return true;

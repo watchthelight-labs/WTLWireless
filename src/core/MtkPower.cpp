@@ -8,7 +8,7 @@
 //   len = whole message minus the 4-byte prefix,
 //   mt7925_mcu_read_eeprom (UNI EFUSE_CTRL query), mt7925_mcu_rate_txpower_band / mt7925_mcu_build_sku
 //   (UNI SET_POWER_LIMIT tag 1, 3 channels per message, 449-byte SKU per channel).
-// Country "US", environment indoor. Per-rate limits are 23 dBm on 5 GHz and 20 dBm on 2.4 GHz (half-dB
+// Country: the one set with set_country (US until then), environment indoor. Per-rate limits are 23 dBm on 5 GHz and 20 dBm on 2.4 GHz (half-dB
 // units in the SKU); the firmware still applies the CLC table and its own calibration on top.
 // Info.plist MtkPower = false skips all of it.
 

@@ -1,6 +1,6 @@
 // <wtl> project: wtlwireless | file: src/core/MtkUserClient.hpp | author: watchthelight </wtl>
 // WTLWirelessUserClient: the IOUserClient of the WTLWireless core for tools/mtkwifi (MtkUserApi.h selectors).
-// Scan, join and disconnect need an administrator task; results and status do not. Every call runs on the core's
+// Scan, join, disconnect and tune need an administrator task; results and status do not. Every call runs on the core's
 // work loop gate (WTLWireless::gatedUserCall) and only sets flags or copies snapshots, so it never sleeps in a
 // firmware command; it may wait for the gate while a tick is inside one (3 s worst case).
 

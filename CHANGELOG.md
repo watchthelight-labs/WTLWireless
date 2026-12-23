@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-Not run on hardware: every change below is proven on a host only (`tests/run.sh`, `tests/hwtrace/run.sh` and the other
+Not run on hardware, unless a line says so: every change below is proven on a host only (`tests/run.sh`, `tests/hwtrace/run.sh` and the other
 scripts under `tests/`); the tools that need macOS were not compiled there.
 
 - Core: the `mtkfe` boot-arg is read with `PE_parse_boot_argn`, because MacKernelSDK has no `PE_parse_boot_arg_str`.
@@ -11,12 +11,13 @@ scripts under `tests/`); the tools that need macOS were not compiled there.
 - `tests/hwtrace` reports waits that do not finish, keeps long trace lines whole, stops a hung run after 120 s, and checks
   every 32-bit DMA request in the source. Its usage line lists all options. `selftest.sh` runs with GNU sed.
 - `tests/hwtrace` can fail every allocation, wait and firmware reply of the bring-up once (1134 places, one run each), and
-  can take the card off the bus from every register access on (2217 points). A run passes when the driver stops and says so,
+  can take the card off the bus from every register access on (2218 points). A run passes when the driver stops and says so,
   recovers, or leaves a trace; a crash, a hang, a leaked object or DMA block and DMA left enabled after `stop()` fail it.
   Cases that are accepted are in `tests/hwtrace/fault-accepted.txt`, each with its reason. `run.sh` runs the sweep, several cases at a time.
-- The sweep found one defect, not fixed on this branch: when the card is gone during `hwStart` or `reload`, `ringReset` takes
-  `0xffff` as the ring index from the dma_idx register and `rxArm` writes descriptors at that index, far outside the ring.
-  Reproduce with `hwtrace out.txt --gone 40`. The list has an entry for it that comes out with the fix.
+- The sweep found one defect, fixed in the core below: when the card is gone during `hwStart` or `reload`, `ringReset` took
+  `0xffff` as the ring index from the dma_idx register and `rxArm` wrote descriptors at that index, far outside the ring.
+  `run.sh` runs the card gone at four points of the ring setup, and `fault-selftest.sh` puts the old line back and requires
+  the crash.
 - `tests/hwtrace/chips.sh` checks every row of the chip table (unique IDs, firmware blobs, fixed map, RX rings and interrupt
   bits, prefetch table, reset path, capabilities).
 - `fault-selftest.sh` and `chips-selftest.sh` give a copy of the sources one deliberate defect and require that it is caught.
@@ -31,6 +32,43 @@ scripts under `tests/`); the tools that need macOS were not compiled there.
   is group or other accessible, and shows `rx_pn_replays` in status. The README lists the `pmk` command.
 - `make test` and a new GitHub workflow run all host tests.
   `tests/tools` fails when a `tests/*/run.sh` is missing from `make test`, the workflow or the README.
+- Core: TX status is parsed with a 16 byte header and 48 byte records (Connac3 `PKT_TYPE_TXS`; pull request 20 by Zephyr). The
+  rate and the ADDBA start sequence come from data frames of the current link only. The comments called format 1 PPDU; it is the
+  MPDU count record, and PPDU is format 2, which the code already dropped. New checks cover packets of 64, 112 and 160 bytes.
+- Core: EDCA parameters are sent in firmware access class order (BE, BK, VI, VO).
+- Core: replay counters are kept per group key id (`MtkPn.h`, `MtkW2Gkey`). The key id part ran on a laptop with this card; a
+  rekey under traffic has not.
+- Core: the card follows an AP channel switch and acts on beacon loss only with boot-arg `mtkcsa=1` (`MtkW6Csa*` properties).
+  It is off by default. In the first hardware attempt the link dropped about every 50 seconds, because the beacon-loss handler
+  gave up the link on every event. No channel switch was ever announced by an access point, so following one is unproven.
+  The corrected handler has not run on hardware.
+- Core: the W6 pass is per connection (new property `MtkW6Pass`), and its baselines are taken when the port opens and again at
+  join, so traffic counted between a teardown and the next link does not count.
+- Core: the ADDBA retry limit counts per link.
+- Core: auth and association responses shorter than 30 bytes are ignored; `txMgmt` reports a queued frame as sent; the RX
+  descriptor length is cut to the buffer size; a 20 byte BlockAckReq reaches the reorder code; the QoS byte of a frame that
+  ends before it is not read.
+- Core: the ops table is offered only after a successful bring-up; `stop()` waits for a running front end fallback and always
+  ends the power management it started; the user client reads the core pointer once. The README notes that user client reads
+  are not limited to administrators.
+- Core: the shipped `Info.plist` has no default open networks (`MtkAutoOpenSsids` is empty); the README says how to set it.
+- Core: the driver-own request waits 3 ms after each CLR_OWN when ASPM L0s or L1 is enabled on the card, as mt76 does
+  (d53ab629cff5, MediaTek). The core reads PCIe Link Control once at attach on every chip, logs it and publishes
+  `MtkPcieLinkCtl`. Only the card is read, not its parent bridge.
+- Core: the kernel log names the failing firmware step and the answer: patch semaphore answer, section, init, finish and
+  release results, the RAM download result, and the driver-own tries before the firmware.
+- Core: quiesce reads the interrupt mask registers back after clearing them, before it asks for driver own.
+- Core: `ringReset` no longer takes the ring index from the dma_idx register without a check: a card that is gone reads `0xffff`
+  there, and `rxArm` wrote descriptors at that index, far outside the ring. An index outside the ring is now 0. No other place
+  in the core or the Bluetooth loader uses a register value as an index. Not run on hardware.
+- `tests/hwtrace --checks` runs unit checks on the live core (also inside the scenario that the fault sweep uses), and
+  `tests/run.sh` checks the plist and that the Makefile and `Info.plist` carry the same version. The README covers `MtkW6Csa*`,
+  `MtkW2Gkey` and `MtkW6Pass`.
+- The unit checks also run: the group key id taken from the receive descriptor on both receive paths and the seeding of a new
+  key's counters with the Key RSC; the ops table gate before `start()` and after a failed one; the channel switch and
+  beacon loss decisions with `mtkcsa=1` (they ran on no host test before); `stop()` waiting for a running front end fallback
+  (`--bootarg mtkfe=native --stopbusy`); and the user client reading the core pointer once (checked as text, the user client is
+  not part of the harness). The shim hands the `mtkfe` text to the core again when a run names it.
 
 ## 0.15.5 (2026-11-26): 5.9 GHz power limits, firmware command status
 

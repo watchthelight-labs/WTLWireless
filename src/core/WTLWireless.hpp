@@ -29,9 +29,11 @@
 #include "MtkDma.hpp"
 #include "MtkChip.h"
 #include "MtkRxDrop.h"
+#include "MtkPn.h"
 #include "MtkCoreApi.h"
 #include "MtkSupp.h"
 #include "MtkSuper.h"
+#include "MtkCsa.h"
 
 // One WFDMA ring (mt76_queue): descriptors plus one fixed buffer per slot
 struct MtkRing {
@@ -114,6 +116,7 @@ private:
     bool pciFlr();
     bool wfsysReset();
     void aspmOff();
+    void aspmNote();
     void quiesce(const char *why);
     int reload(const char *why);
     int ringAlloc(MtkRing &r, bool rx, uint16_t idx, uint16_t n, uint32_t bufSize);
@@ -180,6 +183,12 @@ private:
     int cmPickOpen();
     int cmPickSaved(int *net);
     void cmResult(uint32_t result);
+    // Channel switch (boot-arg mtkcsa=1): csaNote from the RX path only records, csaService follows it on the tick
+    void csaNote(const mtk_csa &c, bool present, bool action);
+    void csaService();
+    void csaEnd(bool ok, const char *why);
+    void csaStop();
+    int bssRlm(uint8_t ch, uint8_t bw, uint8_t center);
     int coreScan();
     int coreJoin(const mtk_join_params *p);
     int coreDisconnect();
@@ -210,7 +219,7 @@ private:
     char country[3] = "US", countryWanted[3] = "US";   // 0.12.1: set_country, applied by the tick when no join runs
     bool countryPending = false;
     void countryService();
-    int roc(bool acquire);
+    int roc(bool acquire, uint8_t ch = 0, uint32_t ms = 5000);   // ch 0 = tgtCh
     void hwPrep();
     uint8_t *assocIes(uint8_t *p, bool ht);
 
@@ -263,7 +272,7 @@ private:
     void txRelease(uint16_t slot);
     void txSweep();
     void txQueue(uint32_t flen, uint8_t qIdx, uint8_t ftype, uint8_t stype, uint8_t rate, bool mcast, bool status,
-                 uint32_t hdrLen = 24, uint8_t tid = 0, bool protect = false);
+                 uint32_t hdrLen = 24, uint8_t tid = 0, bool protect = false, uint8_t pid = 4);
     void addbaDecline(const uint8_t *f, uint32_t flen);
     void txStatus(const uint8_t *p, uint32_t len);
     void txFree(const uint8_t *p, uint32_t len);
@@ -283,6 +292,7 @@ private:
     void baQueue(const uint8_t *f, uint32_t flen);
     void baService();
     void txBaRequest();
+    bool baMayAsk() const;                      // the gate in tick(): may this link send an ADDBA request now
     void rxBaStart(uint8_t tid, uint16_t ssn, uint16_t size);
     void rxBaStop(uint8_t tid);
     void rxBaReleaseSlot(MtkRxTid &t, int idx);
@@ -364,6 +374,7 @@ private:
     uint32_t mgmtLen = 0;
     volatile bool rocGrant = false;
     uint8_t rocStatus = 0xff, rocTok = 0;
+    bool aspmOn = false;                       // Link Control enables L0s or L1 (read once at attach)
     bool linkUp = false;                       // associated (802.11)
     bool portOpen = false;                     // data allowed: open network, or WPA2 keys installed
     bool joinedOnce = false;
@@ -391,13 +402,23 @@ private:
     // the RX path only flags a deauth / disassoc; the tick tears the link down
     bool deauthPending = false;
     uint16_t deauthPendingReason = 0;
+    // Channel switch, all idle unless boot-arg mtkcsa=1 (csaOn). State 0 none, 1 announced (switch at csaAt),
+    // 2 ROC asked on the new channel (grant by csaDeadline). A failure sets deauthPending: the rejoin of before.
+    bool csaOn = false, csaQuiet = false, csaOk = false;   // quiet: switch mode 1, no data TX; ok: the target can be followed
+    uint8_t csaState = 0, csaCh = 0, csaBw = 0, csaCenter = 0, csaCount = 0, csaMode = 0, csaBcnLossReason = 0;
+    uint32_t csaAt = 0, csaDeadline = 0;
+    uint32_t csaSeen = 0, csaDone = 0, csaFail = 0, csaCancel = 0, csaBcnLoss = 0, csaTxQuiet = 0;
+    // what a switch looks like from here: the joined AP's beacons checked, announcements of other BSSs on our channel
+    uint32_t csaBeacons = 0, csaOther = 0, csaOtherAt = 0;
+    uint32_t csaLastBcn = 0, csaBcnLossAt = 0, csaBcnLossHeld = 0;
+    uint8_t csaOtherCh = 0, csaOtherCount = 0;
     // v2 front-end callbacks (the v1 table lives in fe)
     void (*feScanDone)(void *ctx, int status, uint32_t count) = nullptr;
     void (*feJoinResult)(void *ctx, int result, const uint8_t bssid[6]) = nullptr;
 
     // W2 WPA2-PSK
     mtk_supp supp = {};
-    bool suppActive = false, ptkInstalled = false;
+    bool suppActive = false, ptkInstalled = false, gtkInstalled = false;
     uint8_t secCipher = 0;                     // BSS_INFO_SEC cipher: 0 open, 4 CCMP
     uint8_t gtkId = 0;
     // keys the supplicant handed over; installed from the tick once the last EAPOL frame has left (secInstallService)
@@ -405,8 +426,9 @@ private:
     uint8_t pendingTk[16] = {}, pendingGtk[32] = {}, pendingGtkLen = 0, pendingGtkId = 0, pendingGtkRsc[8] = {};
     int32_t eapolSlot = -1;                    // TX slot of the last EAPOL frame we sent, -1 = freed
     uint32_t eapolSentAt = 0, secInstalls = 0, secInstallFails = 0;
-    // CCMP replay counters (mt76_check_ccmp_pn): 0-7 pairwise by TID, 8-15 group by TID; reset on key install
-    uint64_t rxPn[16] = {};
+    // CCMP replay counters (mt76_check_ccmp_pn): 0-7 pairwise by TID, then per group key id by TID (MtkPn.h)
+    uint64_t rxPn[MTK_PN_SLOTS] = {};
+    mtk_gkeys gkeys = {};
     uint32_t rxPnReplays = 0;
     uint32_t rxNoPn = 0, rxIcvErr = 0, rxCipherMismatch = 0, rxUnprotDrop = 0, rxTransDrop = 0, rxPortDrop = 0,
              rxEapol = 0, txEapolCount = 0, txPortDrop = 0, eapolQDropped = 0;
@@ -417,7 +439,8 @@ private:
     // W6 data path; the network interface belongs to the front end (fe, set through the ops table)
     IOWorkLoop *workLoop = nullptr;
     IOTimerEventSource *timer = nullptr;
-    bool pmJoined = false, quiesced = false;   // power plane membership (systemWillShutdown), quiesce done once
+    volatile bool feFallbackBusy = false;      // the fallback thread call is queued or running (stop() waits for it)
+    bool pmInited = false, pmJoined = false, quiesced = false;   // power plane membership (systemWillShutdown), quiesce done once
     // attach recovery and the link supervisor (MtkSuper.c)
     uint32_t attachRecover = 0, attachFlr = 0, flrUnsupported = 0;
     mtk_super super = {};
@@ -452,7 +475,9 @@ private:
     bool rxDropOn = false;                     // boot-arg mtkrxdrop=1: count and sample the frames rxFrame drops (AWDL phase 0)
     mtk_rxdrop rxDrop = {};
     uint32_t txInFlight = 0, txInFlightPeak = 0, txCapped = 0, txQueued = 0;
-    bool w6Pass = false;
+    bool coreReady = false;                    // firmware running and the station ready (bringUp)
+    bool w6Pass = false;                       // this connection has passed traffic both ways (reset with every link)
+    uint32_t w6RxBase = 0, w6TxBase = 0;       // the packet counters when the port opened (joinUp)
 
     // W8 HT/VHT: the AP's capabilities from its beacon, and what the association settled on
     bool htOn = true;                          // MtkHt in Info.plist
@@ -469,7 +494,9 @@ private:
     uint32_t txsRecords = 0, txsAckErr = 0, txsCountSum = 0, txsSampleSeq = 0;
     uint32_t txsMode[16] = {}, txsMcs[16] = {}, txsNss[4] = {}, txsBw[4] = {};
     int32_t txsPwrSum = 0;
-    uint32_t txsLast[8] = {};
+    uint32_t txsLast[8] = {};                  // the last record of any kind
+    uint32_t txsData[4] = {};                  // words 0 to 3 of the last data frame record of this link (rate, seqno, WCID, PID)
+    uint32_t txsDataRecords = 0;               // data frame records of this link; cleared with the link in joinTeardown
     uint32_t tfHeaders = 0, tfAttempts = 0, tfStatErr = 0;
 
     // W9 block ack
@@ -480,7 +507,7 @@ private:
     uint8_t txBaState = 0;                     // 0 none, 1 requested, 2 operational, 3 refused
     uint8_t txBaDialog = 0;
     uint16_t txBaSsn = 0, txBaWin = 0;
-    uint32_t txBaNextTick = 0, txBaRequests = 0, baTxStatus = 0xffff, baLastRc = 0;
+    uint32_t txBaNextTick = 0, txBaRequests = 0, txBaTries = 0, baTxStatus = 0xffff, baLastRc = 0;
     uint32_t baRxSessions = 0, baTxSessions = 0, baDup = 0, baBuffered = 0, baTimeoutRelease = 0;
     uint32_t barRx = 0, delbaRx = 0;
     // block-ack action frames wait here for tick(): firmware commands never run inside the RX path

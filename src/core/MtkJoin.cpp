@@ -13,6 +13,11 @@
 // joinService: ROC, auth, assoc, 4-way handshake, up) and a connection manager (cmService) that picks the
 // wanted network (ops table v2 / user client) or an allow-listed open one from the BSS cache. The RX path
 // never issues firmware commands; everything here runs on the tick or the bring-up thread.
+// Boot-arg mtkcsa=1: following an AP's channel switch is ported from Linux mt76 master 79eb6679ef6a
+// (mt7925/main.c mt7925_csa_work, mt7925_channel_switch, mt7925_channel_switch_rx_beacon, mt7925_abort_channel_switch,
+// mt7925_set_roc / mt7925_abort_roc; mt7925/mcu.c mt7925_mcu_set_chctx; Copyright (C) 2023 MediaTek Inc.,
+// BSD-3-Clause-Clear): at the switch time ROC on the new channel (JOIN, 4000 ms), BSS_INFO with only the RLM record,
+// ROC abort. The announcement parser is MtkCsa.c.
 
 #include "WTLWireless.hpp"
 #include "MtkCrypto.h"
@@ -31,6 +36,8 @@ constexpr uint32_t CM_PERIOD_TICKS = 100, CM_IDLE_RESCAN_TICKS = 15000, CM_WANT_
                    CM_WANT_RESCAN_SLOW_TICKS = 15000, CM_WANT_FALLBACK_TICKS = 30000, CM_USER_SCAN_GRACE_TICKS = 10000,
                    CM_BOOT_GRACE_TICKS = 20000, CM_ONFALLBACK_RESCAN_TICKS = 30000, CM_BACKOFF_MAX_TICKS = 60000;
 constexpr uint16_t REASON_LEAVING = 3;
+// mt7925_csa_work: ROC of 4000 ms with request type JOIN. The grant wait is our join's (JOIN_ROC_TICKS), Linux waits 4 s.
+constexpr uint32_t CSA_ROC_MS = 4000, CSA_GRANT_TICKS = JOIN_ROC_TICKS;
 
 // printable copy of an SSID for properties and log lines
 void safeSsid(const char *in, uint8_t len, char out[33]) {
@@ -61,6 +68,19 @@ struct Msg {
     }
 };
 
+// UNI_BSS_INFO_RLM body (mt7925_mcu_bss_rlm_tlv), the width only with HT. One fill for bssInfo and bssRlm, so a channel
+// switch sends the record a join would have sent for that channel.
+void rlmFill(uint8_t *rl, uint8_t ch, uint8_t chBw, uint8_t chCenter, bool ht) {
+    uint8_t bw = ht ? chBw : 0, center = bw ? chCenter : ch;
+    rl[4] = ch;
+    rl[5] = center;
+    rl[7] = bw;
+    rl[8] = rl[9] = ht ? 2 : 1;                 // tx / rx streams (antenna mask 0x3)
+    rl[10] = bw ? 4 : 0;                        // ht_op_info: 40 MHz allowed
+    rl[11] = ch < center ? 1 : ch > center ? 3 : 0;   // sco: SCA / SCB
+    rl[12] = ch > 14 ? 2 : 1;
+}
+
 const char *resultName(uint32_t r) {
     static const char *names[] = {"ok", "pending", "network not found", "security mismatch", "no ROC grant",
                                   "auth timeout", "auth rejected", "assoc timeout", "assoc rejected",
@@ -77,6 +97,7 @@ void WTLWireless::noteMgmt(const uint8_t *p, uint32_t len) {
         if (p[off] != wantFc) continue;
         if (memcmp(p + off + 4, mac, 6) != 0 || memcmp(p + off + 10, tgtBssid, 6) != 0) continue;
         uint32_t n = len - off;
+        if (n < 30) continue;                   // auth and assoc response fields end at byte 29; a shorter frame would read the last one's bytes
         if (n > sizeof(mgmt)) n = sizeof(mgmt);
         memcpy(mgmt, p + off, n);
         mgmtLen = n;
@@ -118,22 +139,9 @@ void WTLWireless::parseAp() {
     }
     if (tgtCh <= 14) apVht = false;
     apNss = (apRxMcs[1] || (apVht && ((apVhtRx >> 2) & 3) != 3)) ? 2 : 1;
-    chBw = 0;
-    chCenter = tgtCh;
-    if (apHt && (apHtOp & 4) && (apHtOp & 3)) {        // 40 MHz: secondary above (1) or below (3)
-        chBw = 1;
-        chCenter = (apHtOp & 3) == 1 ? tgtCh + 2 : tgtCh - 2;
-    }
-    if (apVht && vhtWidth >= 1 && tgtCh > 14) {         // 80 MHz (160 is used as 80)
-        chBw = 2;
-        chCenter = tgtCh >= 149 ? 155 : (uint8_t)(36 + ((tgtCh - 36) / 16) * 16 + 6);
-    }
-    if (chBw > maxBw) {
-        chBw = maxBw;
-        chCenter = tgtCh;
-        if (chBw == 1 && (apHtOp & 3)) chCenter = (apHtOp & 3) == 1 ? tgtCh + 2 : tgtCh - 2;
-        else chBw = 0;
-    }
+    // 40 MHz from the HT Operation secondary offset (1 above, 3 below), 80 from VHT Operation, capped at maxBw. The rule
+    // lives in MtkCsa.c (mtk_chan_width) so a channel switch uses the same one.
+    mtk_chan_width(tgtCh, apHt && (apHtOp & 4), (uint8_t)(apHtOp & 3), apVht && vhtWidth >= 1, maxBw, &chBw, &chCenter);
 }
 
 int WTLWireless::bssInfo(bool enable) {
@@ -172,32 +180,32 @@ int WTLWireless::bssInfo(bool enable) {
     uint8_t *f = m.tlv(23, 20);                 // UNI_BSS_INFO_IFS_TIME
     f[4] = 1;
     put16(f + 8, 9);
-    if (enable) {
-        uint8_t *rl = m.tlv(2, 16);             // UNI_BSS_INFO_RLM (mt7925_mcu_bss_rlm_tlv)
-        uint8_t bw = htActive ? chBw : 0, center = bw ? chCenter : tgtCh;
-        rl[4] = tgtCh;
-        rl[5] = center;
-        rl[7] = bw;
-        rl[8] = rl[9] = htActive ? 2 : 1;      // tx / rx streams (antenna mask 0x3)
-        rl[10] = bw ? 4 : 0;                    // ht_op_info: 40 MHz allowed
-        rl[11] = tgtCh < center ? 1 : tgtCh > center ? 3 : 0;   // sco: SCA / SCB
-        rl[12] = tgtCh > 14 ? 2 : 1;
-    }
+    if (enable) rlmFill(m.tlv(2, 16), tgtCh, chBw, chCenter, htActive);   // UNI_BSS_INFO_RLM
     int rc = uniCmd(UNI_BSS_INFO_UPDATE, m.b, m.n, false, nullptr, 0, nullptr);
     edca();
     return rc;
 }
 
-// EDCA_UPDATE (mt7925_mcu_set_tx): station defaults, overridden by the AP's WMM parameter element
+// BSS_INFO_UPDATE with only the RLM record (mt7925_mcu_set_chctx): the new channel of a switch, the rest of the BSS stays
+int WTLWireless::bssRlm(uint8_t ch, uint8_t bw, uint8_t center) {
+    Msg m;
+    m.init(4);
+    m.b[0] = BSS_IDX;
+    rlmFill(m.tlv(2, 16), ch, bw, center, htActive);
+    return uniCmd(UNI_BSS_INFO_UPDATE, m.b, m.n, false, nullptr, 0, nullptr);
+}
+
+// EDCA_UPDATE (mt7925_mcu_set_tx): station defaults, overridden by the AP's WMM parameter element. The arrays and the
+// queue byte are indexed by the access class index the firmware uses (mq_to_aci: BE 0, BK 1, VI 2, VO 3), which is the
+// ACI field of the WMM element.
 int WTLWireless::edca() {
-    uint8_t aifs[4] = {2, 2, 3, 7}, ecwMin[4] = {2, 3, 4, 4}, ecwMax[4] = {3, 4, 10, 10};
-    uint16_t txop[4] = {47, 94, 0, 0};
-    static const uint8_t aciToAc[4] = {2, 3, 1, 0};
+    uint8_t aifs[4] = {3, 7, 2, 2}, ecwMin[4] = {4, 4, 3, 2}, ecwMax[4] = {10, 10, 4, 3};
+    uint16_t txop[4] = {0, 0, 94, 47};
     for (const uint8_t *e = tgtIe, *end = tgtIe + tgtIeLen; e + 2 <= end && e + 2 + e[1] <= end; e += 2 + e[1]) {
         if (e[0] != 0xdd || e[1] < 24 || e[2] != 0x00 || e[3] != 0x50 || e[4] != 0xf2 || e[5] != 2 || e[6] != 1) continue;
         const uint8_t *r = e + 10;
         for (int i = 0; i < 4; i++, r += 4) {
-            uint8_t ac = aciToAc[(r[0] >> 5) & 3];
+            uint8_t ac = (r[0] >> 5) & 3;
             aifs[ac] = (r[0] & 0xf) < 2 ? 2 : (r[0] & 0xf);
             ecwMin[ac] = (r[1] & 0xf) ? (r[1] & 0xf) : 5;
             ecwMax[ac] = (r[1] >> 4) ? (r[1] >> 4) : 10;
@@ -355,10 +363,12 @@ int WTLWireless::staKey(bool pairwise, uint8_t keyId, const uint8_t *key, uint8_
     return rc;
 }
 
-int WTLWireless::roc(bool acquire) {
+// ch 0 = the join target; a channel switch asks for the new channel (mt7925_mcu_set_roc: 20 MHz on the primary)
+int WTLWireless::roc(bool acquire, uint8_t ch, uint32_t ms) {
     uint8_t req[4 + 24] = {};
     uint8_t *t = req + 4;
     if (acquire) {
+        uint8_t c = ch ? ch : tgtCh;
         rocGrant = false;
         rocStatus = 0xff;
         rocTok++;
@@ -366,12 +376,12 @@ int WTLWireless::roc(bool acquire) {
         put16(t + 2, 24);
         t[4] = BSS_IDX;
         t[5] = rocTok;
-        t[6] = tgtCh;
-        t[8] = tgtCh > 14 ? 2 : 1;
-        t[10] = tgtCh;
-        t[13] = tgtCh;
+        t[6] = c;
+        t[8] = c > 14 ? 2 : 1;
+        t[10] = c;
+        t[13] = c;
         t[15] = 0;                              // reqtype JOIN
-        put32(t + 16, 5000);
+        put32(t + 16, ms);
         t[20] = 0xff;
         return uniCmd(UNI_ROC, req, sizeof(req), false, nullptr, 0, nullptr);
     }
@@ -619,7 +629,10 @@ void WTLWireless::joinUp() {
     if (rocHeld) { roc(false); rocHeld = false; }
     portOpen = true;
     joinState = 5;
+    csaBcnLossAt = 0;
     linkUpAt = ticks;
+    w6RxBase = rxPackets;                       // W6 counts the traffic of this connection from here
+    w6TxBase = txPackets;
     lastResult = MTK_JOIN_OK;
     rejoinPending = false;
     cmResult(MTK_JOIN_OK);
@@ -654,12 +667,19 @@ void WTLWireless::joinTeardown(uint16_t reason) {
     linkUp = false;
     portOpen = false;
     joinState = 0;
+    if (csaState) { csaCancel++; csaStop(); }   // a pending switch dies with the link (mt7925_unassign_vif_chanctx)
     secReset();
     for (uint8_t t = 0; t < 8; t++) rxBaStop(t);
     freePkts(amsduHead);
     amsduHead = amsduTail = nullptr;
     txBaState = 0;
+    txBaTries = 0;                              // every link may ask four times
     baQHead = baQTail = 0;
+    memset(txsData, 0, sizeof(txsData));        // the rate and sequence number of the next link are its own
+    txsDataRecords = 0;
+    w6Pass = false;                             // the next connection has to pass traffic itself
+    w6RxBase = rxPackets;
+    w6TxBase = txPackets;
     if (rocHeld) { roc(false); rocHeld = false; }
     wantFc = 0;
     mgmtLen = 0;
@@ -670,6 +690,112 @@ void WTLWireless::joinTeardown(uint16_t reason) {
     secCipher = CIPHER_NONE;
     deauthPending = false;
     reportLink();
+}
+
+// ---------------------------------------------------------------- channel switch (boot-arg mtkcsa=1)
+
+// From the RX path (a beacon or probe response of the joined BSS, or a CSA action frame from it): records only. The switch
+// time is beacon interval x count TU from now, moved by every later announcement of the same target
+// (mt7925_channel_switch, mt7925_channel_switch_rx_beacon); count 0 or 1 means at once. A beacon heard on our channel
+// without the announcement cancels it (mt7925_abort_channel_switch).
+void WTLWireless::csaNote(const mtk_csa &c, bool present, bool action) {
+    if (!csaOn || joinState != 5) return;
+    if (!present) {
+        if (csaState == 1 && c.cur_ch == tgtCh && !(c.flags & MTK_CSA_F_BAD)) {   // a cut-off frame proves nothing
+            csaCancel++;
+            csaStop();
+            setProperty("MtkW6Csa", "cancelled: announcement withdrawn, the AP is still on our channel");
+        }
+        return;
+    }
+    if (csaState == 2) return;                  // the switch is running; the tick finishes it
+    uint8_t bw = 0, center = 0;
+    bool ok = mtk_csa_target(&c, tgtCh, chBw, apHt, apVht, maxBw, &bw, &center) == 0;
+    if (ok) {                                   // only a channel of the current domain, the list the firmware has
+        uint8_t list[48];
+        uint32_t n2, n = domainChannels(list, nullptr, &n2);
+        ok = false;
+        for (uint32_t i = 0; i < n && !ok; i++) ok = list[i] == c.new_ch;
+    }
+    if (ok && c.new_ch == tgtCh && bw == chBw && center == chCenter) {   // where we already are
+        if (csaState == 1) { csaCancel++; csaStop(); setProperty("MtkW6Csa", "cancelled: the AP announced our own channel"); }
+        return;
+    }
+    bool same = csaState == 1 && c.new_ch == csaCh && ok == csaOk && bw == csaBw && center == csaCenter;
+    uint32_t bi = tgtBcnInt ? tgtBcnInt : 100;  // TU = 1024 us, one tick = 1 ms
+    csaAt = ticks + (c.count <= 1 ? 0 : (uint32_t)((uint64_t)bi * c.count * 1024 / 1000));
+    csaQuiet = c.mode == 1;
+    csaCount = c.count;
+    csaMode = c.mode;
+    if (same) return;
+    csaSeen++;
+    csaState = 1;
+    csaCh = c.new_ch;
+    csaBw = bw;
+    csaCenter = center;
+    csaOk = ok;
+    char s[160];
+    snprintf(s, sizeof(s), "announced by %s: ch %u -> %u (%s%s%s%s), class %u, count %u, mode %u, %s %u MHz centre %u",
+             action ? "action frame" : "beacon", tgtCh, c.new_ch, (c.flags & MTK_CSA_F_CSA) ? "37" : "",
+             (c.flags & MTK_CSA_F_ECSA) ? " 60" : "", (c.flags & MTK_CSA_F_SCO) ? " 62" : "", (c.flags & MTK_CSA_F_WIDE) ? " 194" : "",
+             c.op_class, c.count, c.mode, ok ? "following at" : "not followable, rejoin at the switch;", ok ? 20u << bw : 0u,
+             center);
+    setProperty("MtkW6Csa", s);
+}
+
+// Tick: at the switch time ROC on the new channel; on the grant BSS_INFO with the RLM record for it, then the ROC abort
+// (mt7925_csa_work). Anything that goes wrong ends in the deauth path: teardown, and the manager rejoins as before.
+void WTLWireless::csaService() {
+    if (!csaState) return;
+    if (joinState != 5 || fwDead) { csaCancel++; csaStop(); return; }
+    if (csaState == 1) {
+        if ((int32_t)(ticks - csaAt) < 0) return;
+        if (!csaOk) { csaEnd(false, "target not followed (band, operating class or domain)"); return; }
+        if (rocHeld) { csaEnd(false, "ROC busy"); return; }
+        if (roc(true, csaCh, CSA_ROC_MS)) { csaEnd(false, "ROC request failed"); return; }
+        rocHeld = true;
+        csaState = 2;
+        csaDeadline = ticks + CSA_GRANT_TICKS;
+        return;
+    }
+    if (!rocGrant) {                            // the grant event 0x27, as the join waits for it (noteEvent)
+        if ((int32_t)(ticks - csaDeadline) >= 0) csaEnd(false, "no ROC grant");
+        return;
+    }
+    if (rocStatus != 0) { csaEnd(false, "ROC refused"); return; }
+    int rc = bssRlm(csaCh, csaBw, csaCenter);
+    roc(false);
+    rocHeld = false;
+    if (rc) { csaEnd(false, "RLM update failed"); return; }
+    tgtCh = csaCh;
+    chBw = csaBw;
+    chCenter = csaCenter;
+    for (int i = 0; i < nBss; i++)              // the cache entry follows too, until a beacon on the new channel refreshes it
+        if (!memcmp(bss[i].bssid, tgtBssid, 6)) { bss[i].ch = tgtCh; break; }
+    csaEnd(true, nullptr);
+}
+
+void WTLWireless::csaEnd(bool ok, const char *why) {
+    if (rocHeld) { roc(false); rocHeld = false; }
+    csaStop();
+    char s[128];
+    if (ok) {
+        csaDone++;
+        snprintf(s, sizeof(s), "W6 channel switch: now on ch %u (%u MHz, centre %u)", tgtCh, htActive ? 20u << chBw : 20u,
+                 htActive && chBw ? chCenter : tgtCh);
+    } else {
+        csaFail++;
+        snprintf(s, sizeof(s), "W6 channel switch to ch %u failed: %s, rejoining", csaCh, why);
+        deauthPendingReason = 0;
+        deauthPending = true;                   // the tick handles it like a deauth from the AP
+    }
+    setProperty("MtkW6Csa", s);
+    step(s);
+}
+
+void WTLWireless::csaStop() {
+    csaState = 0;
+    csaQuiet = false;
 }
 
 // ---------------------------------------------------------------- connection manager (tick, every 100 ms)

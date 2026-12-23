@@ -27,6 +27,12 @@ file is picked up without touching the harness (WTLWirelessEth.cpp and MtkUserCl
 fixed bump allocator. No host pointers, no timestamps. `hwtrace <file> --props` adds `PROP` lines (the registry
 properties the driver publishes) for debugging. `--pcidev <hex>` makes the fake card report another PCI device ID;
 `run.sh` uses an unlisted one (7000, in no mt76 PCI table) to check that a card without a chip table row gets no register access at all.
+`--checks` runs the unit checks in `checks.inc` on the live core (TX status parsing, EDCA payload, per-link state and so on) and
+writes `CHECK ok` / `CHECK FAIL` lines; `run.sh` fails on any FAIL. Each check that guards a fixed defect has a quiet twin that must change nothing.
+The checks cover, among others, the group key counters (also from the key id in the receive descriptor), the ops table gate (also
+before `start()`), and the channel switch and beacon loss decisions with `mtkcsa=1`. `--bootarg mtkfe=native` waits for the native front
+end as the real boot does, so that the front end fallback thread call exists; `--stopbusy` then makes `stop()` find that call still running,
+and `run.sh` requires its wait (600 steps of 100 ms, at most) in that run and in no other.
 `--maxticks <n>` cuts every wait of the scenario (scan, join, country change) to n ticks; `run.sh` runs with 1 and checks that each
 wait that cannot finish is reported as `UNEXPECTED ... did not finish`. `--longline` writes one 700 character line, to check that
 no trace line is cut. `run.sh` also stops a run that lasts more than 120 s (needs `timeout`, or `gtimeout` from Homebrew coreutils)
@@ -57,6 +63,7 @@ native front ends and the user client (IOKit networking, not compiled), interrup
 timing and the real tick rate. Registry properties are not part of the default trace.
 The DMA mapper is not modelled: the shims ignore the address width and the physical mask the driver asks for. `run.sh` checks
 the two numbers in `MtkDma.cpp` instead (32 bit address space, physical mask below 4 GB), as text in the source.
+The user client is checked as text as well: `call()` in `MtkUserClient.cpp` may name the core pointer once, because `stop()` clears it.
 
 ## Where the model guesses
 
@@ -93,7 +100,7 @@ reload path and the stop path are covered too. A faulted run is judged by its en
   case is in `fault-accepted.txt`.
 
 `fault-accepted.txt` holds the cases that are accepted, one line each, with the reason. An entry that no case needs any more
-fails a run at `--stride 1` with all kinds; a shorter run prints "stale list entries not checked". An entry for a defect that is open is marked OPEN DEFECT and comes out with the fix.
+fails a run at `--stride 1` with all kinds; a shorter run prints "stale list entries not checked". An entry for a defect that is open is marked OPEN DEFECT and comes out with the fix; there is none now.
 
 **Gone.** From register access n on, every BAR read returns `0xffffffff`, writes are lost, and config space reads `0xffff`, as if
 the card had been pulled or its link had dropped. Run for every n. The DMA blocks sit between inaccessible pages

@@ -14,7 +14,7 @@ after v6.18; what comes from the later versions is those two fixes and the MT792
 
 | File | Ported from |
 | --- | --- |
-| `src/core/WTLWireless.cpp` | `mt7925/pci.c` probe, `mt792x_core.c` fw/drv ownership handshakes |
+| `src/core/WTLWireless.cpp` | `mt7925/pci.c` probe, `mt792x_core.c` fw/drv ownership handshakes (with the ASPM wait of d53ab629cff5) |
 | `src/core/MtkRegs.cpp` | `mt7925/pci.c` bus address remapping (L1/L2 remap), `util.c` poll helper |
 | `src/core/MtkFw.cpp` | `mt7925/pci.c`, `mt792x_dma.c`, `dma.c` (WFDMA rings), `mt7925/mcu.c`, `mt76_connac_mcu.c` (firmware download) |
 | `src/core/MtkScan.cpp` | `mt7925/mcu.c` (UNI commands, NIC capability, EEPROM, channel domain, hw_scan), `mt7925/init.c`, `mt792x_mac.c` |

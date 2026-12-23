@@ -1,8 +1,9 @@
 // <wtl> project: wtlwireless | file: tests/hwtrace/trace_main.cpp | author: watchthelight </wtl>
 // Drives the real WTLWireless code against the fake MT7925 and writes the hardware trace.
 // usage: hwtrace <trace.txt> [--cov <functions.txt>] [--props] [--pcidev hex] [--ops6] [--oldset]
-//        [--chip 7925|7927] [--chipid hex] [--lnkctl hex] [--bootarg key=value] [--maxticks n] [--longline]
-//        hwtrace --faults | --fault <kind> <n> | --gone <n> | --sweep <accepted.txt> [options as above]   (fault.cpp)
+//        [--chip 7925|7927] [--chipid hex] [--lnkctl hex] [--semget n] [--log] [--bootarg key=value] [--checks]
+//        [--maxticks n] [--longline]
+//        hwtrace <trace.txt> --fault <kind> <n> | --gone <n>   |   hwtrace <trace.txt> --sweep <accepted.txt> [--list] [--stride n]   (fault.cpp)
 
 #include "model.h"
 #include "fault.h"
@@ -126,6 +127,9 @@ static void checkOps6(Core *d) {
 static void checkOps6(Core *) { hw_trace("UNEXPECTED ops6 asked of a core without it"); }
 #endif
 
+#include "checks.inc"
+
+bool g_stopBusy = false;                // --stopbusy: the front end fallback thread call still runs when stop() is called
 const char *g_hw_phase = "";
 bool g_hw_started = false;
 static void phase(const char *p) { g_hw_phase = p; hw_trace("PHASE %s", p); }
@@ -134,9 +138,11 @@ static void phase(const char *p) { g_hw_phase = p; hw_trace("PHASE %s", p); }
 bool hw_scenario(IOPCIDevice *pci, Core *d) {
     // 1. PCI start: BAR0, ownership handshake, CHIPID gate, then hwStart (WFSYS reset, rings, prefetch, IRQ mask,
     //    patch and RAM download) and hwInit (NIC capability, MDP, DEV_INFO, domain, CLC, SKU, RTS, RX filter)
+    if (g_checks) check(!opsOffered(d), "ops: a core that has not been started gives out no table");   // the default of coreReady
     phase("start");
     bool started = g_hw_started = d->start(pci);   // IOKit calls stop() only for a service whose start() said yes
     bool up = started && d->timer != nullptr && !d->fwDead;
+    if (g_checks && !started && opsOffered(d)) hw_trace("UNEXPECTED ops table offered by a core whose start failed");
 
     if (up) {
         // 2. the tick starts the first firmware scan; the fake air answers with three beacons and SCAN_DONE
@@ -157,11 +163,13 @@ bool hw_scenario(IOPCIDevice *pci, Core *d) {
         if (!(d->joinState == 5 || (d->joinState == 0 && d->joinFailures))) hw_trace("UNEXPECTED join did not finish in %d ticks", used);
         tickUntil(d, 50, [] { return false; });
         if (g_ops6) checkOps6(d);
+        if (g_checks) checksLinked(d);
 
         // 4. leave: deauth, STA_REC remove, BSS_INFO off
         phase("disconnect");
         d->coreDisconnect();
         tickUntil(d, 20, [] { return false; });
+        if (g_checks) checksLeft(d);
 
         // 5. a new country: channel domain, CLC and per-rate power again
         phase("country");
@@ -194,9 +202,11 @@ bool hw_scenario(IOPCIDevice *pci, Core *d) {
         phase("shutdown");
         d->systemWillShutdown(kIOMessageSystemWillRestart);
         phase("stop");
+        if (g_stopBusy) d->feFallbackBusy = true;
         d->stop(pci);
     }
 
+    if (g_checks) hw_trace("CHECKS ok %d fail %d", g_checkOk, g_checkBad);
     hw_trace("RESULT up %d join_state %u joins %u scans %u links %u", up, d->joinState, d->joins, d->scans, d->joinedOnce);
     return up;
 }
@@ -209,7 +219,11 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[i], "--cov") && i + 1 < argc) covPath = argv[++i];
         else if (!strcmp(argv[i], "--props")) hw_set_props(true);
         else if (!strcmp(argv[i], "--ops6")) g_ops6 = true;
+        else if (!strcmp(argv[i], "--checks")) g_checks = true;
+        else if (!strcmp(argv[i], "--stopbusy")) g_stopBusy = true;
         else if (!strcmp(argv[i], "--oldset")) g_hw_old_set = true;
+        else if (!strcmp(argv[i], "--log")) g_hw_log = true;
+        else if (!strcmp(argv[i], "--semget") && i + 1 < argc) g_hw_semget = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--maxticks") && i + 1 < argc) g_maxTicks = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--longline")) g_longLine = true;
         else if (!strcmp(argv[i], "--chip") && i + 1 < argc) g_hw_chip = (uint16_t)strtoul(argv[++i], nullptr, 16);
@@ -226,7 +240,7 @@ int main(int argc, char **argv) {
     }
     if (sweepFile) return fault_sweep(sweepFile, sweepList, sweepStride, covPath);
     if (!g_tracePath || g_hwf.kind == -2) { fprintf(stderr, "usage: hwtrace <trace.txt> [--cov file] [--props] [--pcidev hex] [--ops6] [--oldset] [--maxticks n] [--longline]\n"
-            "       [--chip 7925|7927] [--chipid hex] [--lnkctl hex] [--bootarg key=value]\n"
+            "       [--chip 7925|7927] [--chipid hex] [--lnkctl hex] [--semget n] [--log] [--bootarg key=value] [--checks] [--stopbusy]\n"
             "       [--fault alloc|wait|drop|err n] [--gone n]   (one fault point or a card that is gone after n accesses)\n"
             "       hwtrace --sweep <accepted.txt> [--list] [--stride n] [--cov file]   (every fault point once, every gone point; see README.md)\n"); return 2; }
     for (int s : { SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE, SIGTRAP }) signal(s, onCrash);

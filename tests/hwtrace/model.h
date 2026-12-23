@@ -18,6 +18,8 @@ public:
     bool dmaEnabled();                  // GLO_CFG TX or RX DMA enable bit set
     // AP side: the harness asks for the join target, the model answers frames the driver sends
     uint32_t events = 0;
+    // the payload of the last UNI command of each id the driver sent, for the --checks run
+    std::map<uint16_t, std::vector<uint8_t>> lastUni;
 
 private:
     static constexpr int NTX = 32, NRX = 16;

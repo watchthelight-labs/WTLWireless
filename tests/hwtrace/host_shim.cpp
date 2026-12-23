@@ -77,7 +77,7 @@ void hw_gone_note() { g_hwf.goneLabel = std::string(g_hw_phase) + " / " + g_last
 bool hw_gone() { return g_hwf.goneAfter >= 0 && g_hwf.accesses > g_hwf.goneAfter; }
 
 void IOLog(const char *fmt, ...) {
-    char buf[256];
+    char buf[512];
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(buf, sizeof buf, fmt, ap);
@@ -85,6 +85,7 @@ void IOLog(const char *fmt, ...) {
     g_hwf.logLines++;
     for (char *q = buf + strlen(buf); q > buf && (q[-1] == '\n' || q[-1] == '\r'); ) *--q = 0;
     g_hwf.log.insert(buf);
+    if (g_hw_log) hw_trace("LOG %s", buf);   // --log: the driver's log lines in the trace
 }
 
 // A line is never cut: one longer than the stack buffer is formatted again into a string of the right size.
@@ -113,6 +114,9 @@ bool g_hw_old_set = false;
 uint16_t g_hw_chip = 0x7925;
 int g_hw_chipid_raw = -1;
 int g_hw_lnkctl = -1;
+int g_hw_semget = -1;
+bool g_hw_log = false;
+
 static std::map<std::string, uint32_t> g_bootargs;
 void hw_set_bootarg(const char *kv) {
     const char *eq = strchr(kv, '=');

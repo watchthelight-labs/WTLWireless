@@ -174,6 +174,7 @@ The MT7925 has two things `bluetoothd` on macOS Tahoe does not expect (an LE con
 - On a macOS build the Wi-Fi menu part does not cover (26.0 to 26.6, Sequoia builds other than 24H32), xiaoyizpast's [WiFi Menu](https://github.com/xiaoyizpast/Hackintosh-OMEN-8f06/tree/main/wifi-menu) puts `mtkwifi` behind a menu bar icon: scan, join, disconnect ([#7](https://github.com/watchthelight-labs/WTLWireless/issues/7)). It is a third-party app (MIT), tested by its author on macOS 26.0; I have not reviewed it.
 - With the Wi-Fi menu: no AirDrop, Sidecar or Continuity Camera (there is no AWDL interface, [#8](https://github.com/watchthelight-labs/WTLWireless/issues/8)). The captive-portal flow is macOS's own: on a portal network the Captive Network Assistant opens and the interface is ranked "Never" until you log in, as on a real Mac.
 - It can't join WPA3-SAE only, WPA2 with PSK-SHA256 only, networks that require management frame protection, WPA (TKIP pairwise) or enterprise (802.1X) networks. `mtkwifi list` marks these.
+- Any local process that can open the core's user client can read the scan results (names, addresses, channels, signal) and the name and address of the joined network. Only scan, join, disconnect and tune need an administrator. macOS puts the same data behind Location Services; this core does not, so on a shared machine treat the list as readable by every local user.
 - No roaming between access points of one network. No HE (802.11ax) or EHT; the association is VHT at 80 MHz.
 - No sleep and wake handling, for Wi-Fi or Bluetooth. The laptop this runs on has sleep disabled. At power off and restart the Bluetooth loader turns the function off so the next boot starts clean.
 - Three firmware command timeouts in a row stop the driver until a reboot.
@@ -251,7 +252,7 @@ The zip from the [releases](../../releases) holds `WTLWireless.kext`, the licenc
 
    `MtkState` names the bring-up step (`W1` PCI to `W6` interface) and says `pass` or `fail` with the reason; after
    bring-up it reads `W6 interface attached (link down until a network is joined)`, then `W5 pass: associated to ...`
-   and `W6 pass: en1 passing traffic` once joined. The Wi-Fi icon appears in the menu bar and you join from there,
+   and `W6 pass: en1 passing traffic` once the connection has carried traffic both ways (each new connection has to do that again; `MtkW6Pass` says where it stands). The Wi-Fi icon appears in the menu bar and you join from there,
    like on a Mac. For Bluetooth, expect `MtkBtState` = `ready` and, in `system_profiler`, a real address, State On and
    Chipset `THIRD_PARTY_DONGLE`. If `MtkBtState` is `error`, `MtkBtLog` and `MtkBtStep` say where it stopped.
 6. Rollback: set `Enabled` to false on the entries, or boot from a backup EFI. Nothing is written to NVRAM, to flash
@@ -300,7 +301,7 @@ Set in the core's `Info.plist` (`WTLWireless.kext/Contents/Info.plist`) under th
 
 | Property | Default | Effect |
 |---|---|---|
-| `MtkAutoOpenSsids` | `Boingo 5GHz`, `Boingo` | Open networks the driver joins by itself when nothing is saved or asked for (exact names, 20 s after the first scan). Put your café's name here, or empty the list. |
+| `MtkAutoOpenSsids` | empty | Open networks the driver joins by itself when nothing is saved or asked for (exact names, up to four, 20 s after the first scan). Empty means it never joins an open network on its own. To use it, add one `<string>` per name inside the `MtkAutoOpenSsids` array of the personality, for example `<string>My Cafe</string>`, then rebuild or edit the copy inside the kext. Earlier builds shipped two public hotspot names in this list; if you relied on that, add them yourself. |
 | `MtkPower` | true | Send the firmware's country limit tables and per-rate TX power limits (US, indoor). Off means the firmware's conservative default power. |
 | `MtkRxBa`, `MtkTxBa` | true | Block ack in each direction. Off declines ADDBA requests (slower, as in 0.6.x). |
 | `MtkHt` | true | HT/VHT association. Off joins with legacy rates only. |
@@ -309,7 +310,9 @@ Set in the core's `Info.plist` (`WTLWireless.kext/Contents/Info.plist`) under th
 
 ## Diagnostics
 
-`ioreg -r -c WTLWireless -l -w0` holds every counter the driver keeps: `MtkState`, `MtkScan` (the cached networks with channel, RSSI and security), `MtkW1Join` (join results), `MtkW2Sec` (handshake messages, MIC failures, replays, drops), `MtkCm` (what the connection manager decided), `MtkW2Cmd` (firmware command timeouts; since 0.15.5 also how many DEV_INFO, BSS_INFO and STA_REC answers carried a status and how many the firmware refused), and the data path and block-ack sets. It never contains a key or passphrase. `mtkwifi status --json` gives the same picture from user space. `tools/wifi.sh` runs the measurements the table above came from. `tools/mtk-report.sh` packs all of it for a bug report (see the section below). The `docs/HOW-IT-WORKS.md` property list explains each one.
+`ioreg -r -c WTLWireless -l -w0` holds every counter the driver keeps: `MtkState`, `MtkScan` (the cached networks with channel, RSSI and security), `MtkW1Join` (join results), `MtkW2Sec` (handshake messages, MIC failures, replays, drops), `MtkW2Gkey` (group key id in use and the previous one, frames seen under each), `MtkCm` (what the connection manager decided), `MtkW2Cmd` (firmware command timeouts; since 0.15.5 also how many DEV_INFO, BSS_INFO and STA_REC answers carried a status and how many the firmware refused), and the data path and block-ack sets. It never contains a key or passphrase. `mtkwifi status --json` gives the same picture from user space. `tools/wifi.sh` runs the measurements the table above came from. `tools/mtk-report.sh` packs all of it for a bug report (see the section below). The `docs/HOW-IT-WORKS.md` property list explains each one.
+
+Following a channel switch of the access point (the 802.11 channel switch announcement) is off unless you set boot-arg `mtkcsa=1`. Without it nothing runs and nothing below is published. With it the core reads the announcement from the joined access point's beacons and action frames, moves to the new channel, and counts what it saw in `MtkW6Csa` (last result), `MtkW6CsaState`, `MtkW6CsaSeen`, `MtkW6CsaDone`, `MtkW6CsaFail`, `MtkW6CsaCancel`, `MtkW6CsaBeacons` (beacons of the joined access point checked), `MtkW6CsaOther` (announcements by other access points, counted and never followed), `MtkW6CsaTxQuiet`, `MtkW6CsaBcnLoss` and `MtkW6CsaBcnLossHeld`. The firmware's beacon-loss event is used as well: a first version dropped the link about every 50 seconds although beacons still arrived. The handler now ends the link only when the host heard no beacon for 3 seconds after the event, and that change has not run on hardware yet. Treat `mtkcsa=1` as a test switch.
 
 `ioreg -r -c WTLWirelessNative -l -w0` holds the state of the Wi-Fi menu part: `MtkNativeTrace` (what happened, in order),
 `MtkNativeCalls` (every request the Family made, by slot or ioctl code, and every event we posted), `MtkNativeScan`,

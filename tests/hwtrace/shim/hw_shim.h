@@ -15,6 +15,8 @@ extern uint16_t g_hw_pci_device;       // PCI device ID the fake card reports (-
 extern bool g_hw_old_set;              // the older MtkWlan class is in the kernel too (--oldset)
 extern uint16_t g_hw_chip;             // the silicon behind the fake card: 0x7925, or 0x7927 (--chip)
 extern int g_hw_chipid_raw;            // CHIPID word the card reports, -1 = the chip's own (--chipid)
+extern int g_hw_semget;                // answer to PATCH_SEM_CONTROL GET, -1 = the model's own (--semget)
+extern bool g_hw_log;                  // write the driver's IOLog lines as LOG lines (--log)
 extern int g_hw_lnkctl;                // PCIe Link Control of the fake card, -1 = no PCIe capability (--lnkctl)
 void hw_set_bootarg(const char *kv);
 bool hw_bootarg(const char *key, uint32_t *val);   // boot-args given with --bootarg key=value
@@ -268,21 +270,20 @@ public:
 #define kIODMACommandOutputHost64 0
 
 // ---- logging, time, boot args, kernel services
-void IOLog(const char *, ...) __attribute__((format(printf, 1, 2)));
+void IOLog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void IOSleep(unsigned ms);
 void IODelay(unsigned us);
 inline void clock_get_uptime(uint64_t *t) { *t = hw_uptime(); }
 inline void absolutetime_to_nanoseconds(uint64_t a, uint64_t *ns) { *ns = a; }
 inline bool PE_parse_boot_argn(const char *k, void *out, int n) {
     uint32_t v;
+    if (n > 4) {                                   // a text argument: only mtkfe, and only when the run asks for "--bootarg mtkfe=native"
+        if (strcmp(k, "mtkfe") || !hw_bootarg(k, &v)) return false;
+        strlcpy((char *)out, "native", (size_t)n);
+        return true;
+    }
     if (n != 4 || !hw_bootarg(k, &v)) return false;
     memcpy(out, &v, 4);
-    return true;
-}
-// the machine boots with mtkfe=native
-inline bool PE_parse_boot_arg_str(const char *k, char *out, int n) {
-    if (strcmp(k, "mtkfe")) return false;
-    strlcpy(out, "native", (size_t)n);
     return true;
 }
 typedef void *thread_call_t;

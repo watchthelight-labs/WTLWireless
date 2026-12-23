@@ -223,7 +223,8 @@ void Mt7925Model::mcuTx(const uint8_t *m, uint32_t len) {
         switch (cid) {
         case 0x10: {                                   // PATCH_SEM_CONTROL: GET -> 2 (not downloaded, semaphore taken), RELEASE -> 3
             uint32_t op = plen >= 4 ? g32(pl) : 0;
-            if (op == 1) { status = semHeld ? 1 : 2; semHeld = true; }
+            if (op == 1 && g_hw_semget >= 0) status = (uint8_t)g_hw_semget;   // --semget: a fixed answer to every GET
+            else if (op == 1) { status = semHeld ? 1 : 2; semHeld = true; }
             else { status = 3; semHeld = false; }
             break;
         }
@@ -238,6 +239,7 @@ void Mt7925Model::mcuTx(const uint8_t *m, uint32_t len) {
     uint16_t cid = g16(m + 34);
     uint8_t opt = m[43];
     hw_trace("MCU uni cid 0x%02x seq %u opt 0x%02x len %u hdr %08x fnv %08x", cid, seq, opt, plen, fnv(m, hdrLen), fnv(pl, plen));
+    lastUni[cid].assign(pl, pl + plen);
     uint16_t tag = plen >= 6 ? g16(pl + 4) : 0xffff;
     snprintf(what, sizeof what, "uni cid 0x%02x tag %u", cid, tag == 0xffff ? 0u : (unsigned)tag);
     if (is7927() && plen >= 12) {                      // band_idx as the firmware would read it, for the golden sequence

@@ -23,6 +23,9 @@ constexpr uint8_t UNI_DEV_INFO_UPDATE = 0x01, UNI_BSS_INFO_UPDATE = 0x02, UNI_CH
                   UNI_SET_DOMAIN_INFO = 0x15, UNI_SCAN_REQ = 0x16, UNI_SET_DBDC_PARMS = 0x28, UNI_EFUSE_CTRL = 0x2d;
 constexpr uint8_t MCU_CMD_ACK = 1u << 0, MCU_CMD_UNI = 1u << 1, MCU_CMD_SET = 1u << 2;
 constexpr uint8_t EVENT_SCAN_DONE = 0x0e;      // MCU_UNI_EVENT_SCAN_DONE
+// MCU_UNI_EVENT_BSS_BEACON_LOSS (mt76_connac_mcu.h; 0x13 is the older non-UNI MCU_EVENT_BSS_BEACON_LOSS), sent with
+// option bit MCU_UNI_CMD_UNSOLICITED_EVENT; body struct mt7925_uni_beacon_loss_event (mt7925.h)
+constexpr uint8_t EVENT_BCN_LOSS = 0x0c, EVENT_OPT_UNSOLICITED = 1u << 2;
 constexpr uint32_t MDP_DCR0 = 0x820cc800, MDP_DCR1 = 0x820cc804;
 constexpr uint8_t UNI_BAND_CONFIG = 0x08;
 // mt792x_regs.h, per band
@@ -156,6 +159,14 @@ void WTLWireless::noteEvent(const uint8_t *p, uint32_t len) {
         rocTok = p[53];
         rocStatus = p[54];
         rocGrant = true;
+    }
+    // mtkcsa=1: the firmware lost the AP's beacons (mt7925_mcu_connection_loss_event). Rxd 44 bytes, then
+    // {bss_idx, pad[3]}, then the TLV {tag, len, reason, nr_btolink}. Not while a switch is pending or running: the AP
+    // leaving the old channel is what the firmware sees then.
+    if (csaOn && p[36] == EVENT_BCN_LOSS && (p[38] & EVENT_OPT_UNSOLICITED) && len >= 54 && p[44] == 0) {
+        csaBcnLoss++;
+        csaBcnLossReason = p[52];
+        if (!csaState && joinState == 5 && !csaBcnLossAt) csaBcnLossAt = ticks ? ticks : 1;   // judged in tick()
     }
     if (evDumps < 4 && p[36] != 0x01) {       // 0x01 = command results, already counted
         char key[24], hex[3 * 64 + 1];
@@ -672,7 +683,7 @@ void WTLWireless::scanService() {
         cmKick = true;
         return;
     }
-    if (scanWanted && !fwDead && (joinState == 0 || joinState == 5)) {
+    if (scanWanted && !fwDead && !csaState && (joinState == 0 || joinState == 5)) {   // csaState: no scan across a switch
         scanWanted = false;
         scanStart();
     }

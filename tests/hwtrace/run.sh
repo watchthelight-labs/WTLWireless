@@ -54,6 +54,34 @@ if grep -q '^UNEXPECTED' "$OUT/trace.ops6.txt" || [ "$(grep -c '^OPS6 ' "$OUT/tr
 fi
 grep '^OPS6 ' "$OUT/trace.ops6.txt" | sed 's/^/hwtrace: /'
 
+# unit checks on the live core: TX status parsing and the other defects fixed with a test (tests/hwtrace/checks.inc)
+"$B/hwtrace" "$OUT/trace.checks.txt" --checks
+if grep -q '^UNEXPECTED\|^CRASH\|^CHECK FAIL' "$OUT/trace.checks.txt" || ! grep -q '^CHECKS ok [1-9][0-9]* fail 0$' "$OUT/trace.checks.txt"; then
+  echo "hwtrace: unit checks failed" >&2; grep '^UNEXPECTED\|^CRASH\|^CHECK FAIL\|^CHECKS' "$OUT/trace.checks.txt" >&2; exit 1
+fi
+echo "hwtrace: $(grep '^CHECKS' "$OUT/trace.checks.txt" | sed 's/^CHECKS //; s/ fail 0//; s/^ok /unit checks: /; s/$/ ok/')"
+
+# stop() waits for the front end fallback thread call while it runs (feFallbackBusy). The shim never ends that call, so a stop
+# with the flag set must use the whole wait (600 steps of 100 ms), and a stop without it not a single step more than the plain run.
+"$B/hwtrace" "$OUT/trace.fenative.txt" --checks --bootarg mtkfe=native
+"$B/hwtrace" "$OUT/trace.stopbusy.txt" --checks --bootarg mtkfe=native --stopbusy
+sl() { grep -c '^SLEEP 100ms' "$1" || true; }
+if grep -q '^UNEXPECTED\|^CRASH\|^CHECK FAIL' "$OUT/trace.fenative.txt" "$OUT/trace.stopbusy.txt" || [ "$(( $(sl "$OUT/trace.stopbusy.txt") - $(sl "$OUT/trace.fenative.txt") ))" != 600 ]; then
+  echo "hwtrace: stop() does not wait for a running front end fallback (steps of 100 ms: $(sl "$OUT/trace.stopbusy.txt") with it, $(sl "$OUT/trace.fenative.txt") without)" >&2; exit 1
+fi
+echo "hwtrace: stop() waits for a running front end fallback: 600 steps of 100 ms at most, none when it is idle"
+
+# The user client reads the core pointer once: stop() clears it while a call runs. In call() the word "core" may appear
+# once (the copy); a second use is the old race. Source check, the user client is not part of the harness.
+uc_reads() { awk '/^IOReturn WTLWirelessUserClient::call\(/ { on = 1 } on { sub(/\/\/.*/, ""); print } on && /^}/ { exit }' "$1" | grep -ow core | wc -l | tr -d ' '; }
+UC="$MAIN/src/core/MtkUserClient.cpp"
+[ -f "$UC" ] || { echo "hwtrace: MtkUserClient.cpp not found" >&2; exit 1; }
+sed 's/wl->runAction(&WTLWireless::gatedUserCall, c,/wl->runAction(\&WTLWireless::gatedUserCall, core,/' "$UC" > "$OUT/MtkUserClient.second-read.cpp"
+cmp -s "$UC" "$OUT/MtkUserClient.second-read.cpp" && { echo "hwtrace: the user client test case changed nothing" >&2; exit 1; }
+[ "$(uc_reads "$UC")" = 1 ] || { echo "hwtrace: the user client call() reads the core pointer $(uc_reads "$UC") times, want 1" >&2; exit 1; }
+[ "$(uc_reads "$OUT/MtkUserClient.second-read.cpp")" = 1 ] && { echo "hwtrace: the core pointer check did not see a second read" >&2; exit 1; }
+echo "hwtrace: user client call() reads the core pointer once"
+
 # a card without a chip table row (an ID no row lists) must not be touched at all.
 # 0x7000 is in no MediaTek mt76 PCI ID table (checked against Linux v6.18 and master), so a future row for a real
 # card (7961, 7922, 0608, 0616, 7920) cannot turn this check into a different one.
@@ -72,6 +100,42 @@ echo "hwtrace: MT7927 (14c3:7927) without mtk7927=1: report only, no hardware ac
 # a wrong value is no opt-in either
 hw "$OUT/trace.7927two.txt" --pcidev 7927 --chip 7927 --bootarg mtk7927=2
 [ "$(grep -c -v '^PHASE \|^STEP \|^RESULT ' "$OUT/trace.7927two.txt" || true)" = 0 ] || { echo "hwtrace: mtk7927=2 touched the card" >&2; exit 1; }
+
+# ASPM on (Link Control 0x0003): every driver-own request (CLR_OWN to LPCTL) is followed by a 3 ms wait, as mt76 d53ab629cff5
+# does when ASPM is supported. Nothing else changes. Without the capability, or with ASPM off, there is no wait.
+"$B/hwtrace" "$OUT/trace.aspm.txt" --lnkctl 3 --props
+"$B/hwtrace" "$OUT/trace.aspmoff.txt" --lnkctl 0 --props
+n=$(grep -c '^W 0x0e0010 0x00000002$' "$OUT/trace.txt" || true)
+a=$(grep -c '^SLEEP 3ms$' "$OUT/trace.aspm.txt" || true)
+k=$(grep -A1 '^W 0x0e0010 0x00000002$' "$OUT/trace.aspm.txt" | grep -c '^SLEEP 3ms$' || true)
+if [ "$n" -lt 1 ] || [ "$a" != "$n" ] || [ "$k" != "$n" ] || grep -q '^SLEEP 3ms$' "$OUT/trace.txt" "$OUT/trace.aspmoff.txt" \
+   || ! grep -q '^PROP MtkPcieLinkCtl 3$' "$OUT/trace.aspm.txt" || ! grep -q '^PROP MtkPcieLinkCtl 0$' "$OUT/trace.aspmoff.txt"; then
+  echo "hwtrace: ASPM wait after CLR_OWN: $a waits for $n requests ($k directly after one), or no Link Control property" >&2; exit 1
+fi
+grep -v '^SLEEP 3ms$\|^PROP ' "$OUT/trace.aspm.txt" | cmp -s - "$OUT/trace.txt" || { echo "hwtrace: ASPM on changed more than the wait" >&2; exit 1; }
+grep -v '^PROP ' "$OUT/trace.aspmoff.txt" | cmp -s - "$OUT/trace.txt" || { echo "hwtrace: ASPM off changed the MT7925 trace" >&2; exit 1; }
+echo "hwtrace: ASPM on: $n driver-own requests, each followed by 3 ms; ASPM off and no capability: unchanged"
+
+# a failed bring-up step says which one and with what answer, in the kernel log (--log turns the driver's IOLog lines into LOG lines)
+"$B/hwtrace" "$OUT/trace.semheld.txt" --semget 0 --log
+"$B/hwtrace" "$OUT/trace.semgood.txt" --log
+"$B/hwtrace" "$OUT/trace.semdone.txt" --semget 1 --log
+if ! grep -q '^STEP W3 fail: patch download' "$OUT/trace.semheld.txt" || ! grep -q '^LOG WTLWireless: patch download: semaphore get answered 0 ' "$OUT/trace.semheld.txt" \
+   || grep -q '^LOG .*patch download' "$OUT/trace.semgood.txt" "$OUT/trace.semdone.txt" || ! grep -q '^STEP W3 pass' "$OUT/trace.semdone.txt"; then
+  echo "hwtrace: bring-up failure log: a refused patch semaphore is not named, or a good run logs a failure" >&2
+  grep '^STEP W3\|^LOG .*patch' "$OUT/trace.semheld.txt" | head -5 >&2; exit 1
+fi
+echo "hwtrace: patch semaphore refused: the failing step and the answer are logged; a good run and an already downloaded patch log no failure"
+
+# quiesce (the restart path): the interrupt mask writes are read back before driver own (mt76 b0d32d743934 flushes the
+# posted write the same way), and it sends the firmware no command: no patch semaphore release, no MCU restart
+q=$(awk '/^PHASE shutdown$/{f=1} /^PHASE stop$/{f=0} f' "$OUT/trace.txt")
+if ! printf '%s\n' "$q" | grep -A1 '^W 0x010188 0x00000000$' | grep -q '^R 0x010188 -> ' || [ "$(printf '%s\n' "$q" | grep -c '^MCU \|^FWDL ')" != 0 ] \
+   || [ "$(printf '%s\n' "$q" | grep -c '^W 0x0e0010 0x00000002$')" != 1 ]; then
+  echo "hwtrace: quiesce: the interrupt mask is not read back, or the firmware gets a command, or driver own is not asked once" >&2
+  printf '%s\n' "$q" | head -8 >&2; exit 1
+fi
+echo "hwtrace: quiesce: interrupt masks read back, no firmware command, one driver-own request"
 
 # the boot-arg changes nothing for an MT7925
 hw "$OUT/trace.7925arg.txt" --bootarg mtk7927=1
@@ -161,6 +225,18 @@ echo "hwtrace: DMA request checked in the source: 32 bit address space, physical
 
 # The chip table: invariants over every row (identity, firmware blobs, fixed map, RX rings, prefetch, reset path, capabilities)
 bash "$HW/chips.sh" "$MAIN" | sed 's/^/hwtrace: /'
+
+# The card is gone while the rings are set up (hwStart, accesses 40 to 74): every read is all ones, dma_idx too. The ring index
+# must not be taken from that register, or rxArm writes descriptors at 0xffff. The run must end without a crash. The twin: a
+# card that never goes away must bring the driver up as before.
+for n in 40 41 57 74; do
+  rc=0; "$B/hwtrace" "$OUT/trace.gone$n.txt" --gone $n >/dev/null 2>&1 || rc=$?
+  if [ $rc != 0 ] || grep -q '^CRASH' "$OUT/trace.gone$n.txt"; then
+    echo "hwtrace: the driver crashed with the card gone after $n register accesses (rc $rc): $(grep -m1 '^CRASH' "$OUT/trace.gone$n.txt")" >&2; exit 1
+  fi
+done
+"$B/hwtrace" "$OUT/trace.notgone.txt" --gone 100000 >/dev/null 2>&1 && grep -q '^CHECK up 1 ' "$OUT/trace.notgone.txt" || { echo "hwtrace: a card that stays on the bus no longer comes up" >&2; exit 1; }
+echo "hwtrace: card gone during ring setup: no crash at 4 points; a card that stays: up"
 
 # Fault injection. Every allocation, wait and firmware reply of the bring-up fails once, and from every 7th register access
 # on the card is gone (every read all ones). A case passes when the driver stops and says so, recovers, notices, or is in

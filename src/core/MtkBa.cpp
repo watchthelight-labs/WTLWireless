@@ -115,12 +115,14 @@ void WTLWireless::txBaRequest() {
     r[26] = txBaDialog;
     put16(r + 27, (uint16_t)(0x2 | (0 << 2) | (MTK_BA_WIN << 6)));     // immediate policy, TID 0, no A-MSDU
     put16(r + 29, 0);                                                  // no timeout
-    // the hardware numbers our frames; start the window at the last sequence number a TX status reported
-    txBaSsn = txsLast[1] ? (uint16_t)(((txsLast[1] >> 20) + 1) & SN_MASK) : 0;
+    // the hardware numbers our frames; start the window after the last sequence number a TX status of a data frame
+    // reported on this link, 0 while there is none
+    txBaSsn = txsDataRecords ? (uint16_t)(((txsData[1] >> 20) + 1) & SN_MASK) : 0;
     put16(r + 31, (uint16_t)(txBaSsn << 4));
     txMgmt(r, sizeof(r), 13, 1, 2);             // AC_BE queue, TXD TID = MT_TX_ADDBA (mt7925_mac_write_txwi_80211)
     txBaState = 1;
-    txBaRequests++;
+    txBaRequests++;                                                    // lifetime, for the diagnostics
+    txBaTries++;                                                       // this link, the gate in tick()
     txBaNextTick = ticks + 2000;                                       // no answer in 2 s: ask again
 }
 
