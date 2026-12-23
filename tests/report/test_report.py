@@ -146,7 +146,7 @@ def fixtures(fix):
 STUBS = {
     'sw_vers': 'cat "$FIX/sw_vers.txt"',
     'uname': 'case "$1" in -a) cat "$FIX/uname.txt";; *) /usr/bin/uname "$@";; esac',
-    'sysctl': 'echo "-v mtk7927=1"',
+    'sysctl': 'case "$2" in kern.osversion) echo 25B90;; *) echo "-v mtk7927=1";; esac',   # sw_vers of the fixture says 25B78
     'ioreg': 'case "$*" in *IOPlatformExpertDevice*) cat "$FIX/ioreg-platform.txt";; *IOPCIDevice*) cat "$FIX/ioreg-pci.txt";; '
              '*"-c WTLWireless -l"*) cat "$FIX/ioreg-core.txt";; esac',
     'kextstat': 'echo "  190 0 0xffff 0x1000 0x1000 org.watchthelight.WTLWireless (0.15.5)"',
@@ -267,6 +267,8 @@ def main():
     check('band 5G' in kl and re.search(r'ssid-\d+/40/-60/wpa2', ioreg) is not None, 'a 2 character name goes where it is labelled, not out of running text')
     hdr = [l for l in wl.split('\n') if l.strip().startswith('SSID')]
     check(len(hdr) == 1 and hdr[0].split() == ['SSID', 'ch', 'rssi', 'security', 'age'], 'table header kept whole')
+    sy = [t for n, t in texts.items() if n.endswith('system.txt')][0]
+    check('25B78' in sy and re.search(r'^kern\.osversion:\t25B90$', sy, re.M) is not None, 'the build of the running kernel stands next to that of sw_vers')
 
     # 2. --no-redact keeps everything
     env, home, tmp = env_for('raw')

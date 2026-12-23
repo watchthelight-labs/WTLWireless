@@ -27,6 +27,8 @@ scripts under `tests/`); the tools that need macOS were not compiled there.
   not named mac, addr, bssid or ether are kept unless that MAC is seen elsewhere.
 - The issue form asks for the archive of `mtk-report.sh`. It used to ask for the raw `ioreg` and `mtkwifi status` output, which
   holds the address of the card and the names of networks nearby.
+- `mtk-report.sh` also writes `kern.osversion`, the build of the running kernel. On one 26.7.3 machine `sw_vers` still printed the
+  build of 26.7.2 (from shaderforge's pull request 33).
 - `make check` and `build.sh` share `tools/forbidden-symbols.txt`, and `make check` matches the symbol name instead of the whole
   `llvm-nm` line.
 - `gen_firmware.py` pins a hash prefix for each Wi-Fi blob, and the `MtkFirmware.c` rule depends on the blobs.
