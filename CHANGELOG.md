@@ -13,7 +13,7 @@ scripts under `tests/`); the tools that need macOS were not compiled there.
 - `tests/hwtrace` can fail every allocation, wait and firmware reply of the bring-up once (1134 places, one run each), and
   can take the card off the bus from every register access on (2218 points). A run passes when the driver stops and says so,
   recovers, or leaves a trace; a crash, a hang, a leaked object or DMA block and DMA left enabled after `stop()` fail it.
-  Cases that are accepted are in `tests/hwtrace/fault-accepted.txt`, each with its reason. `run.sh` runs the sweep (about 90 s).
+  Cases that are accepted are in `tests/hwtrace/fault-accepted.txt`, each with its reason. `run.sh` runs the sweep, several cases at a time.
 - The sweep found one defect, fixed in the core below: when the card is gone during `hwStart` or `reload`, `ringReset` took
   `0xffff` as the ring index from the dma_idx register and `rxArm` wrote descriptors at that index, far outside the ring.
   `run.sh` runs the card gone at four points of the ring setup, and `fault-selftest.sh` puts the old line back and requires

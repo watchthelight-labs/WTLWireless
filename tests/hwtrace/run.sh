@@ -240,7 +240,7 @@ echo "hwtrace: card gone during ring setup: no crash at 4 points; a card that st
 
 # Fault injection. Every allocation, wait and firmware reply of the bring-up fails once, and from every 7th register access
 # on the card is gone (every read all ones). A case passes when the driver stops and says so, recovers, notices, or is in
-# fault-accepted.txt with a reason. "--stride 1" runs every gone point and also checks the list for stale entries (about four minutes); this run takes about 90 s.
+# fault-accepted.txt with a reason. "--stride 1" runs every gone point and also checks the list for stale entries. Several cases run at the same time.
 if command -v timeout >/dev/null 2>&1; then STMO="timeout 900"; elif command -v gtimeout >/dev/null 2>&1; then STMO="gtimeout 900"; else STMO=""; fi
 $STMO "$B/hwtrace" --sweep "$HW/fault-accepted.txt" --stride 7 | sed -n '/^fault sweep: /p; /^FAIL /p; /^stale entry/p' | sed 's/^/hwtrace: /' | tee "$OUT/sweep.txt"
 [ "$(tail -1 "$OUT/sweep.txt" | grep -c ' 0 failed, stale list entries not checked;')" = 1 ] || { echo "hwtrace: the fault sweep failed (list: $OUT/sweep.txt)" >&2; exit 1; }
