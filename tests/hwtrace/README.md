@@ -72,8 +72,10 @@ TX descriptors while TX_DMA_EN is set and only fills RX buffers while RX_DMA_EN 
     out/tests/hwtrace/main/hwtrace trace.txt --fault alloc 4      # one case, by hand: the 4th allocation fails
     out/tests/hwtrace/main/hwtrace trace.txt --gone 40            # one case: from the 40th register access on the card is gone
 
-`run.sh` runs the sweep with `--stride 7` (about 90 s). `--stride 1` runs every gone point (about four minutes).
-`HWTRACE_FAULT_ONLY=alloc,gone` limits the kinds and `HWTRACE_FAULT_TIMEOUT=n` sets the seconds one case may take (20).
+`run.sh` runs the sweep with `--stride 7`: 1451 points, about 20 s on a desktop processor. `--stride 1` runs every gone point.
+Several cases run at the same time, one per processor and at most 16. The report does not depend on that number.
+`HWTRACE_FAULT_JOBS=n` sets it, `HWTRACE_FAULT_ONLY=alloc,gone` limits the kinds, and `HWTRACE_FAULT_TIMEOUT=n` sets the seconds
+one case may take (20).
 
 **fail-nth.** The scenario runs once without a fault and counts the places where the bring-up can fail. Then it runs once per place with
 that one place failing, like the Linux fail-nth interface. Four kinds of place: `alloc` (work loop, BAR mapping, interrupt

@@ -9,6 +9,7 @@
 #include "core_class.h"
 #include <hw_shim.h>
 #include <signal.h>
+#include <sys/file.h>
 
 void hw_set_props(bool on);
 const std::string &hw_trace_text();
@@ -50,6 +51,7 @@ void writeCoverage(const char *path, const char *mode = "w") {
     }
     FILE *f = fopen(path, mode);
     if (!f) return;
+    flock(fileno(f), LOCK_EX);   // the children of the sweep append at the same time
     for (const std::string &n : names) fprintf(f, "%s\n", n.c_str());
     fclose(f);
 }
