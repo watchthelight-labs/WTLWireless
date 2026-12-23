@@ -115,6 +115,7 @@ constexpr uint32_t kCtrlTimeoutMs = 1000;       // per control transfer
 constexpr uint32_t kWmtEventTimeoutMs = 2000;   // per WMT command (Linux waits up to HCI_INIT_TIMEOUT)
 constexpr uint32_t kOpenTimeoutMs = 10000;
 constexpr uint32_t kOffOpenTimeoutMs = 1000;    // FUNC_CTRL 0: bluetoothd has let go by then, or it is skipped
+constexpr uint32_t kSleepOpenTimeoutMs = 200;   // best-effort FUNC_CTRL 0 on sleep without stalling S3 if bluetoothd holds the interface
 constexpr uint32_t kOffLockWaitMs = 5000;       // FUNC_CTRL 0: how long to wait for a worker that is still loading
 constexpr uint32_t kMaxResets = 2;              // subsystem resets (each followed by a full download) per start
 constexpr uint32_t kMaxResetsPerBoot = 2;       // the same, across every WTLWirelessBt instance since the kext loaded
@@ -153,9 +154,11 @@ private:
     IOLock *lock = nullptr;            // one USB session at a time: the worker, or the FUNC_CTRL 0 at shutdown
     IONotifier *pmNotifier = nullptr;  // IOPMrootDomain priority interest (power off / restart)
     uint8_t *cmd = nullptr, *ev = nullptr;
-    volatile bool stopping = false, intrStop = false, intrBusy = false, opened = false;
-    volatile bool offPath = false;     // the FUNC_CTRL 0 session runs although stopping is set
-    bool chipSeen = false, offDone = false;
+    volatile bool stopping = false, sleeping = false, intrStop = false, intrBusy = false, opened = false;
+    volatile bool offPath = false;     // the FUNC_CTRL 0 session runs although stopping/sleeping is set
+    volatile bool workerActive = false, wakePending = false;
+    bool chipSeen = false, offDone = false, sleepFuncOffSent = false;
+    uint32_t sleepCount = 0, wakeCount = 0;
     volatile uint32_t intrPackets = 0;
     // last HCI Command Complete seen on the interrupt endpoint (for the warm-reboot HCI probe)
     volatile uint16_t lastCcOpcode = 0;
@@ -166,6 +169,7 @@ private:
     uint32_t bytesSent = 0, blocksSent = 0, sectionsSent = 0, sectionsSkipped = 0;
 
     static void worker(void *arg, wait_result_t);
+    bool scheduleWorker(const char *why);
     void run();
     bool setup();
     void vsay(bool error, const char *fmt, va_list ap);
@@ -173,11 +177,13 @@ private:
     void fail(const char *fmt, ...) __attribute__((format(printf, 2, 3)));   // say + MtkBtLastError
     void state(const char *s) { setProperty("MtkBtState", s); }
     void step(const char *s) { setProperty("MtkBtStep", s); }
-    bool aborted() const { return stopping && !offPath; }
+    bool aborted() const {
+        return (__atomic_load_n(&stopping, __ATOMIC_ACQUIRE) || __atomic_load_n(&sleeping, __ATOMIC_ACQUIRE)) && !offPath;
+    }
     bool openInterface(uint32_t timeoutMs);
     bool beginSession(uint32_t timeoutMs);
     void endSession();
-    void funcOff(const char *why);
+    bool funcOff(const char *why, uint32_t openTimeoutMs, bool permanent);
     static IOReturn pmHandler(void *target, void *ref, UInt32 type, IOService *provider, void *arg, vm_size_t size);
     void findEndpoints();
     IOReturn ctrl(uint8_t type, uint8_t req, uint16_t value, uint16_t index, void *buf, uint16_t len, uint32_t *done);
@@ -379,7 +385,7 @@ int WTLWirelessBt::download() {
     bool firstQuery = true;
     // a failure from here on leaves a half-loaded chip when it already holds part of the firmware
     auto broken = [this]() { return (sectionsSkipped || sectionsSent) ? DL_HALF : DL_FAIL; };
-    for (uint32_t i = 0; i < nsec && !stopping; i++) {
+    for (uint32_t i = 0; i < nsec && !aborted(); i++) {
         const uint8_t *map = fw + kFwHdrSize + kFwGdSize + kFwSecMapSize * i;
         uint32_t off = le32(map + 4);            // secoffset
         uint32_t dl = le32(map + kSecCommonSize + 4);   // bin_info_spec.dlsize
@@ -393,20 +399,20 @@ int WTLWirelessBt::download() {
         q[0] = 0;                                // legacy download mode
         memcpy(q + 1, map + kSecCommonSize, kSecSendSize);
         int status = -1;
-        for (int tries = 20; tries > 0 && !stopping; tries--) {
+        for (int tries = 20; tries > 0 && !aborted(); tries--) {
             uint8_t e[8] = {0};
             int n = wmt(WMT_PATCH_DWNLD, 0, q, sizeof(q), e, sizeof(e));
             if (n == -2 && firstQuery)
                 return DL_NO_EVENT;
             firstQuery = false;
             if (n < 0)
-                return stopping ? DL_FAIL : broken();
+                return aborted() ? DL_FAIL : broken();
             status = e[6] == 2 ? PATCH_DONE : e[6] == 1 ? PATCH_PROGRESS : PATCH_UNDONE;
             if (status != PATCH_PROGRESS)
                 break;
             IOSleep(100);
         }
-        if (stopping)
+        if (aborted())
             return DL_FAIL;
         if (status == PATCH_PROGRESS) {
             fail("section %u: chip stays busy", i);
@@ -422,12 +428,12 @@ int WTLWirelessBt::download() {
         const uint8_t *p = fw + off;
         uint32_t left = dl, blocks = 0;
         bool first = true;
-        while (left && !stopping) {
+        while (left && !aborted()) {
             uint16_t n = (uint16_t)(left > kBlock ? kBlock : left);
             uint8_t flag = first ? 1 : (left - n == 0 ? 3 : 2);
             first = false;
             if (wmt(WMT_PATCH_DWNLD, flag, p, n, nullptr, 0) < 0) {
-                if (stopping)
+                if (aborted())
                     return DL_FAIL;
                 // the section is now partly in RAM whatever happened before: always half-loaded
                 fail("section %u: block %u failed", i, blocks);
@@ -445,7 +451,7 @@ int WTLWirelessBt::download() {
         say("section %u: %u bytes in %u blocks", i, dl, blocks);
         setProperty("MtkBtBytesSent", bytesSent, 32);
     }
-    if (stopping)
+    if (aborted())
         return DL_FAIL;
     IOSleep(110);   // "Wait a few moments for firmware activation done" (usleep_range 100-120 ms)
     return DL_OK;
@@ -464,7 +470,7 @@ bool WTLWirelessBt::hciAlive() {
     if (ctrl(0x20, 0x00, 0, 0, cmd, 3, nullptr) != kIOReturnSuccess)
         return false;
     uint64_t deadline = nowMs() + 1000;
-    while (!stopping && nowMs() < deadline) {
+    while (!aborted() && nowMs() < deadline) {
         if (lastCcOpcode == 0x1001)
             return lastCcStatus == 0;
         IOSleep(10);
@@ -495,7 +501,7 @@ bool WTLWirelessBt::subsysReset() {
     IOSleep(100);
     bool done = false;
     uint64_t deadline = nowMs() + 1000;
-    while (!stopping && nowMs() < deadline) {
+    while (!aborted() && nowMs() < deadline) {
         if (uhwRead(kBtMisc, &v) && (v & kBtRstDone)) {
             done = true;
             break;
@@ -682,12 +688,12 @@ bool WTLWirelessBt::setup() {
             // FUNC_CTRL got no event after a pass that reused sections left over from the previous boot: the
             // chip holds a mix of old and new firmware and never starts it (issue #1, B850 desktop, 0.2.2).
             // Treat it like a half-loaded chip: reset the subsystem and download everything again.
-            if (stopping || f != -2 || !sectionsSkipped)
+            if (aborted() || f != -2 || !sectionsSkipped)
                 return false;
             say("func ctrl silent after reusing %u loaded sections", sectionsSkipped);
             d = DL_HALF;
         }
-        if (stopping || (d != DL_NO_EVENT && d != DL_HALF))
+        if (aborted() || (d != DL_NO_EVENT && d != DL_HALF))
             return false;
         if (d == DL_NO_EVENT && pass == 1) {
             step("hci probe");
@@ -743,25 +749,30 @@ int WTLWirelessBt::funcOn() {
     return 0;
 }
 
-// btmtk_usb_shutdown: WMT FUNC_CTRL with param 0 ("Disable the device"), status ignored as in Linux. Sent once, at
-// system power off / restart or in stop(), only when a 7925 was seen and nobody else (bluetoothd) has the
-// interface open; by the time IOPMrootDomain calls its priority clients for a halt, launchd has already ended
-// bluetoothd, so the interface is normally free. Best effort: every failure is logged and skipped.
-void WTLWirelessBt::funcOff(const char *why) {
-    if (!lock || !intf || !chipSeen || offDone)
-        return;
-    // stopping is already set, so a worker that is still loading gives up at its next transfer and lets go
+// btmtk_usb_shutdown: WMT FUNC_CTRL with param 0 ("Disable the device"), status ignored as in Linux. Sent at
+// system power off / restart / stop (permanent), and best-effort at system sleep with a short open timeout when
+// bluetoothd has already released the interface. Returns true when FUNC_CTRL 0 succeeded.
+bool WTLWirelessBt::funcOff(const char *why, uint32_t openTimeoutMs, bool permanent) {
+    if (!lock || !intf || !chipSeen || (permanent && offDone))
+        return false;
+    // stopping or sleeping is already set, so a worker that is still loading gives up at its next transfer and lets go
     uint64_t deadline = nowMs() + kOffLockWaitMs;
     while (!IOLockTryLock(lock)) {
         if (nowMs() >= deadline) {
             fail("%s: worker still busy, func ctrl 0 skipped", why);
-            return;
+            return false;
         }
         IOSleep(10);
     }
-    offDone = true;
+    if (permanent && offDone) {
+        IOLockUnlock(lock);
+        return false;
+    }
+    if (permanent)
+        offDone = true;
     offPath = true;
-    if (intf->isInactive() || !beginSession(kOffOpenTimeoutMs)) {
+    bool turnedOff = false;
+    if (intf->isInactive() || !beginSession(openTimeoutMs)) {
         say("%s: interface not free, func ctrl 0 skipped", why);
     } else {
         uint8_t off = 0, e[16] = {0};
@@ -775,46 +786,110 @@ void WTLWirelessBt::funcOff(const char *why) {
             say("%s: bluetooth function off (status %04x)", why, st);
             setProperty("MtkBtFuncOff", why);
             state("off");
+            turnedOff = true;
         }
     }
     offPath = false;
     IOLockUnlock(lock);
+    return turnedOff;
 }
 
-// IOPMrootDomain priority interest. For a halt or restart, handlePlatformHaltRestart delivers
-// kIOMessageSystemWillPowerOff / kIOMessageSystemWillRestart to these clients (platformHaltRestartApplier) before
-// the power-tree shutdown, so the USB stack still runs. Sleep messages are acknowledged at once (no sleep support).
+// IOPMrootDomain priority interest: handles power off / restart and S3 sleep / wake. On sleep, best-effort
+// quiesces the chip and refreshes the per-cycle subsystem-reset budget so D3cold re-enumeration or wake recovery
+// is not permanently blocked by prior boots or sleep cycles. On wake, spawns the worker to reload BT RAM code if
+// the device stayed enumerated and returned in Boot ROM state (or leaves already-running firmware untouched).
 IOReturn WTLWirelessBt::pmHandler(void *target, void *, UInt32 type, IOService *, void *, vm_size_t) {
     WTLWirelessBt *me = static_cast<WTLWirelessBt *>(target);
-    if (me && (type == kIOMessageSystemWillPowerOff || type == kIOMessageSystemWillRestart)) {
-        me->stopping = true;
-        me->funcOff(type == kIOMessageSystemWillRestart ? "restart" : "power off");
+    if (!me)
+        return kIOReturnSuccess;
+    if (type == kIOMessageSystemWillPowerOff || type == kIOMessageSystemWillRestart) {
+        __atomic_store_n(&me->stopping, true, __ATOMIC_RELEASE);
+        me->intrStop = true;
+        me->funcOff(type == kIOMessageSystemWillRestart ? "restart" : "power off", kOffOpenTimeoutMs, true);
+    } else if (type == kIOMessageSystemWillSleep) {
+        __atomic_store_n(&me->sleeping, true, __ATOMIC_RELEASE);
+        me->intrStop = true;
+        __atomic_store_n(&gResetsThisBoot, 0, __ATOMIC_RELEASE);
+        me->sleepCount++;
+        me->setProperty("MtkBtSleepCount", me->sleepCount, 32);
+        me->sleepFuncOffSent = me->funcOff("sleep", kSleepOpenTimeoutMs, false);
+    } else if (type == kIOMessageSystemWillNotSleep) {
+        bool wasSleeping = __atomic_exchange_n(&me->sleeping, false, __ATOMIC_ACQ_REL);
+        if (wasSleeping && me->sleepFuncOffSent && !__atomic_load_n(&me->stopping, __ATOMIC_ACQUIRE)) {
+            me->sleepFuncOffSent = false;
+            me->scheduleWorker("sleep aborted");
+        }
+    } else if (type == kIOMessageSystemHasPoweredOn) {
+        bool wasSleeping = __atomic_exchange_n(&me->sleeping, false, __ATOMIC_ACQ_REL);
+        __atomic_store_n(&gResetsThisBoot, 0, __ATOMIC_RELEASE);
+        if (wasSleeping && !__atomic_load_n(&me->stopping, __ATOMIC_ACQUIRE) && me->intf && !me->intf->isInactive()) {
+            me->sleepFuncOffSent = false;
+            me->wakeCount++;
+            me->setProperty("MtkBtWakeCount", me->wakeCount, 32);
+            me->scheduleWorker("wake");
+        }
     }
     return kIOReturnSuccess;
 }
 
+bool WTLWirelessBt::scheduleWorker(const char *why) {
+    if (__atomic_load_n(&stopping, __ATOMIC_ACQUIRE) || __atomic_load_n(&sleeping, __ATOMIC_ACQUIRE))
+        return false;
+    __atomic_store_n(&wakePending, true, __ATOMIC_SEQ_CST);
+    if (__atomic_exchange_n(&workerActive, true, __ATOMIC_SEQ_CST))
+        return true;   // active worker will re-check wakePending before releasing workerActive
+    retain();          // released by the worker
+    thread_t th = nullptr;
+    if (kernel_thread_start(&WTLWirelessBt::worker, this, &th) != KERN_SUCCESS) {
+        __atomic_store_n(&wakePending, false, __ATOMIC_RELEASE);
+        __atomic_store_n(&workerActive, false, __ATOMIC_RELEASE);
+        release();
+        state("error");
+        fail("%s: worker thread failed", why);
+        return false;
+    }
+    thread_deallocate(th);
+    return true;
+}
+
 void WTLWirelessBt::run() {
     IOLockLock(lock);
-    uint64_t t0 = nowMs();
-    state("loading");
-    step("open");
-    if (stopping || !beginSession(kOpenTimeoutMs)) {
-        if (!stopping)
-            fail("interface busy (open failed)");
-        state(stopping ? "stopped" : "error");
-        IOLockUnlock(lock);
-        return;
+    for (;;) {
+        __atomic_store_n(&wakePending, false, __ATOMIC_SEQ_CST);
+        if (aborted() || !intf || intf->isInactive()) {
+            state(__atomic_load_n(&stopping, __ATOMIC_ACQUIRE) ? "stopped" :
+                  __atomic_load_n(&sleeping, __ATOMIC_ACQUIRE) ? "sleeping" : "error");
+        } else {
+            uint64_t t0 = nowMs();
+            bytesSent = blocksSent = sectionsSent = sectionsSkipped = 0;
+            intrPackets = 0;
+            state("loading");
+            step("open");
+            if (!beginSession(kOpenTimeoutMs)) {
+                if (!aborted())
+                    fail("interface busy (open failed)");
+                state(__atomic_load_n(&stopping, __ATOMIC_ACQUIRE) ? "stopped" :
+                      __atomic_load_n(&sleeping, __ATOMIC_ACQUIRE) ? "sleeping" : "error");
+            } else {
+                bool ok = setup();
+                step("close");
+                endSession();
+                setProperty("MtkBtIntrPackets", intrPackets, 32);
+                setProperty("MtkBtBlocksSent", blocksSent, 32);
+                uint64_t ms = nowMs() - t0;
+                setProperty("MtkBtElapsedMs", ms, 32);
+                say("%s in %llu ms, %u interrupt packets dropped", ok ? "ready" : "failed", ms, intrPackets);
+                step("done");
+                state(__atomic_load_n(&stopping, __ATOMIC_ACQUIRE) ? "stopped" :
+                      __atomic_load_n(&sleeping, __ATOMIC_ACQUIRE) ? "sleeping" : ok ? "ready" : "error");
+            }
+        }
+        __atomic_store_n(&workerActive, false, __ATOMIC_SEQ_CST);
+        if (!aborted() && __atomic_load_n(&wakePending, __ATOMIC_SEQ_CST) &&
+            !__atomic_exchange_n(&workerActive, true, __ATOMIC_SEQ_CST))
+            continue;
+        break;
     }
-    bool ok = setup();
-    step("close");
-    endSession();
-    setProperty("MtkBtIntrPackets", intrPackets, 32);
-    setProperty("MtkBtBlocksSent", blocksSent, 32);
-    uint64_t ms = nowMs() - t0;
-    setProperty("MtkBtElapsedMs", ms, 32);
-    say("%s in %llu ms, %u interrupt packets dropped", ok ? "ready" : "failed", ms, intrPackets);
-    step("done");
-    state(stopping ? "stopped" : ok ? "ready" : "error");
     IOLockUnlock(lock);
 }
 
@@ -831,8 +906,11 @@ bool WTLWirelessBt::start(IOService *provider) {
     if (!intf)
         return false;
     const StandardUSB::InterfaceDescriptor *id = intf->getInterfaceDescriptor();
-    if (!id || id->bInterfaceNumber != 0)
+    if (!id || id->bInterfaceNumber != 0) {
+        intf = nullptr;
         return false;
+    }
+    intf->retain();
     cmd = static_cast<uint8_t *>(IOMallocZero(kCmdBufSize));
     ev = static_cast<uint8_t *>(IOMallocZero(kEvBufSize));
     lock = IOLockAlloc();
@@ -848,27 +926,19 @@ bool WTLWirelessBt::start(IOService *provider) {
     if (!pmNotifier)
         say("no power off notification, func ctrl 0 only in stop()");
     registerService();
-    retain();   // released by the worker
-    thread_t th = nullptr;
-    if (kernel_thread_start(&WTLWirelessBt::worker, this, &th) != KERN_SUCCESS) {
-        release();
-        state("error");
-        fail("worker thread failed");
-        return true;   // stay attached and inert; the interface stays free for bluetoothd
-    }
-    thread_deallocate(th);
+    (void)scheduleWorker("start");
     return true;
 }
 
 bool WTLWirelessBt::willTerminate(IOService *provider, IOOptionBits options) {
     // the worker sees this between steps; every control transfer is aborted by close() in run()
-    stopping = true;
+    __atomic_store_n(&stopping, true, __ATOMIC_RELEASE);
     intrStop = true;
     return IOService::willTerminate(provider, options);
 }
 
 void WTLWirelessBt::stop(IOService *provider) {
-    stopping = true;
+    __atomic_store_n(&stopping, true, __ATOMIC_RELEASE);
     intrStop = true;
     if (pmNotifier) {
         pmNotifier->remove();   // waits for a handler that is running
@@ -876,12 +946,13 @@ void WTLWirelessBt::stop(IOService *provider) {
     }
     // kextunload with the device still there: turn the function off like btmtk_usb_shutdown. When the provider is
     // going away (unplug, re-enumeration) it is inactive and funcOff skips.
-    funcOff("stop");
+    funcOff("stop", kOffOpenTimeoutMs, true);
     IOService::stop(provider);
 }
 
 void WTLWirelessBt::free() {
     OSSafeReleaseNULL(intrBuf);
+    OSSafeReleaseNULL(intf);
     if (cmd)
         IOFree(cmd, kCmdBufSize);
     if (ev)
