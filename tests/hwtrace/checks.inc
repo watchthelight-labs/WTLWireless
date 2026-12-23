@@ -425,6 +425,12 @@ static void checksBar(Core *d) {
     bad0 = d->rxBad;
     d->rxFrame(s, 32 + 16);
     check(d->rxBad == bad0 + 1, "bar: a short data frame is still counted bad");
+    uint8_t k[32 + 14] = {};
+    *(uint32_t *)k = 32 + 14;
+    k[32] = 0xd4;                                 // control, ACK: under 20 bytes (the 20 byte BlockAckReq above is the good case)
+    bad0 = d->rxBad;
+    d->rxFrame(k, 32 + 14);
+    check(d->rxBad == bad0 + 1, "bar: a control frame under 20 bytes is counted bad");
 }
 
 // a QoS data frame cut off after its 24 byte header has no QoS control to read
