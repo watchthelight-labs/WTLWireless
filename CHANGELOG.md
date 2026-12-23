@@ -73,6 +73,8 @@ scripts under `tests/`); the tools that need macOS were not compiled there.
 - Native: the join state is cleared before the core starts the join and put back when the core refuses the join; the candidate
   list bytes are traced only when candidates are on; a scan result with no measured RSSI (-127) no longer carries the
   RSSI-valid flag.
+- Native: a join that gets no answer within 30 seconds is traced as `result=1` (pending) and reported without an address. It used
+  to carry the result and the access point of an earlier join.
 - Bluetooth: a silent FUNC_CTRL after a fresh firmware download now triggers the subsystem reset too, as Linux does for the 7925.
 - Bluetooth: `MtkBtFuncCtrlStatus` is published only when the event carries a status word; `MtkBtFuncCtrlLen` and
   `MtkBtFuncCtrlFlag` are new. The old `0xffff` was the loader's own marker, not a value from the chip.

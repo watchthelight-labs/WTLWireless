@@ -5,7 +5,8 @@
 #   1. every override that abi/<build>/iface_stubs.inc declares has exactly one definition for that build (generated stub or
 #      hand-written), counting the #if MTK_ABI_SEQUOIA blocks the way the compiler does (genhdr.py does not).
 #   2. the candidate list bytes of the association request are only read when candidates are switched on;
-#   3. setWCL_ASSOCIATE clears the join state before it starts the core's join, so a fast result is not lost.
+#   3. setWCL_ASSOCIATE clears the join state before it starts the core's join, so a fast result is not lost;
+#      serviceJoin takes result and address from the core only when the core has answered this join.
 # Each check also runs on a small good and a small bad sample, to show that it stays quiet on correct code.
 import os, re, sys
 
@@ -89,6 +90,14 @@ def join_state_lost_on_refusal(src):
     return not ('joinDone = ' in tail and 'joinPolls = ' in tail)
 
 
+def old_answer_after_timeout(src):
+    """True when serviceJoin takes joinResult or joinBssid without asking whether the core has answered: after a join that
+    timed out they still hold the answer to an earlier one."""
+    body = src[src.index('::serviceJoin('):]
+    body = body[:body.index('\n}\n')]
+    uses = [l for l in body.split('\n') if re.search(r'\bjoinResult\b|\bjoinBssid\b', l)]
+    return not uses or any(not re.search(r'\bdone \?|if \(done\)', l) for l in uses)
+
 def rssi_flag_on_unknown(src):
     """True when buildBeacon sets the rssi-valid flag from 'rssi != 0' and not from 'rssi != -127' (the core's unknown)."""
     body = src[src.index('void buildBeacon('):]
@@ -131,6 +140,11 @@ def main():
     check('sample: old join state put back when the core refuses is fine', not join_state_lost_on_refusal(keep_s))
     check('sample: old join state lost when the core refuses is caught', join_state_lost_on_refusal(lose_s))
     check('src/native: a refused join leaves the state of an active join alone', not join_state_lost_on_refusal(req))
+    fresh_s = '::serviceJoin() {\n  int result = done ? joinResult : 1;\n  if (done) memcpy(bssid, joinBssid, 6);\n}\n'
+    check('sample: an answer that is asked for is fine', not old_answer_after_timeout(fresh_s))
+    check('sample: an old result is caught', old_answer_after_timeout(fresh_s.replace('done ? joinResult : 1', 'joinResult')))
+    check('sample: an old address is caught', old_answer_after_timeout(fresh_s.replace('if (done) memcpy', 'memcpy')))
+    check('src/native: a join that timed out does not report the answer to an earlier one', not old_answer_after_timeout(req))
     check('sample: rssi flag from the unknown value is fine', not rssi_flag_on_unknown('void buildBeacon(){ f(b.rssi != -127 ? 0x4000u : 0u); }\n}\n'))
     check('sample: rssi flag from nonzero is caught', rssi_flag_on_unknown('void buildBeacon(){ f(b.rssi ? 0x4000u : 0u); }\n}\n'))
     check('src/native: a BSS with unknown rssi (-127) is not reported as having a valid one', not rssi_flag_on_unknown(req))

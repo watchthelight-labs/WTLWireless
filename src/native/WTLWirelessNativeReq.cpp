@@ -785,9 +785,9 @@ void WTLWirelessNativeIf::serviceJoin() {
     }
     IOLockLock(lock);
     bool done = joinDone, timeout = ++joinPolls >= kJoinTimeoutPolls;
-    int result = joinResult;
-    uint8_t bssid[6];
-    memcpy(bssid, joinBssid, 6);
+    int result = done ? joinResult : (int)MTK_JOIN_PENDING;                        // no answer: these two are from an earlier join
+    uint8_t bssid[6] = {};
+    if (done) memcpy(bssid, joinBssid, 6);
     IOLockUnlock(lock);
     bool poll = (joinPolls % 10) == 0;                                             // the status every 100 ms
     bool up = false;
