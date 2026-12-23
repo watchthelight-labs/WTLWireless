@@ -1,0 +1,24 @@
+{
+  "build": "24H326",
+  "product": "15.8.4",
+  "xnu": "xnu-11417.140.69.714.21~3",
+  "kernel_version": "Darwin Kernel Version 24.6.0: Fri Nov 20 15:31:39 PST 2026; root:xnu-11417.140.69.714.21~3/RELEASE_X86_64",
+  "kc_sha256": "b32a732054bcb9152e2ec617caaffada1d989155a8caae71c370aec326e9a642",
+  "sizes": {
+    "IO80211Controller": 296,
+    "IO80211WorkQueue": 80,
+    "IO80211CommandGate": 24,
+    "IOSkywalkInterface": 176,
+    "IOSkywalkNetworkInterface": 208,
+    "IOSkywalkEthernetInterface": 272,
+    "IO80211SkywalkInterface": 280,
+    "IO80211InfraInterface": 288,
+    "IO80211InfraProtocol": 288,
+    "IOSkywalkPacketBufferPool": 184,
+    "IOSkywalkPacketQueue": 216,
+    "IOSkywalkTxSubmissionQueue": 360,
+    "IOSkywalkRxSubmissionQueue": 320,
+    "IOSkywalkTxCompletionQueue": 296,
+    "IOSkywalkRxCompletionQueue": 312
+  }
+}
