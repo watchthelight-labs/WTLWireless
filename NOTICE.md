@@ -82,6 +82,16 @@ CoreCapture logger and fault reporter setup in `src/native/WTLWirelessNative.cpp
 generating the request-slot stubs from a dump. Every offset and slot number was re-read from the macOS 26.7.1 (25G241)
 binaries; that project targets macOS 15.
 
+### ga403wm-hackintosh, tools (BSD-3-Clause-Clear)
+
+Copyright (c) 2026 thanhnndev and contributors. Licence text in `LICENSES/BSD-3-Clause-Clear-itlmt7925.txt`.
+
+- `tools/kcabi/genhdr.py`: the method and the tables of known return types are adapted from that project's
+  `tools/io80211_abi.py`, `gen_io80211_header.py`, `io80211_check.py`, `gen_native_iface.py` and `check_native_slots.py`.
+  The adapted parts stay under the Clear BSD licence.
+- `tools/kcabi/kcfile.py` and `tools/kcabi/linkcheck.py`: written anew. They follow the method of `tools/kc.py`,
+  `docs/IO80211-ABI-2.md` and `tools/check_kext_links.py`.
+
 ### mt7925-macos-wifi, branch `sequoia` (BSD-3-Clause-Clear)
 
 mt7925-macos-wifi, from https://github.com/thanhnndev/mt7925-macos-wifi (branch `sequoia`, commit 57c3435), by thanhnndev
