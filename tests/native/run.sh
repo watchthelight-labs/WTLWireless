@@ -9,3 +9,4 @@ mkdir -p "$OUT"
 clang -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=undefined chanspec_test.c -o "$OUT/chanspec_test"
 "$OUT/chanspec_test"
 python3 -I native_static_test.py
+python3 -I native_refused_test.py

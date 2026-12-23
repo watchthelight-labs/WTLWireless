@@ -324,6 +324,8 @@ Following a channel switch of the access point (the 802.11 channel switch announ
 `MtkNativeJoin`, `MtkNativeMacFollow`, the data path counters `MtkNativeTx` / `MtkNativeRx`, and `MtkNativeAbi`. The traces hold the BSSID of the access point and this machine's Wi-Fi address, never the network name, packet bytes or keys. For
 the Family's own view: `log show --last 5m --info --predicate 'process == "airportd" OR process == "kernel"' | grep -E
 'IOC DEBUG|AUTO-JOIN'`. `docs/NOTES-NATIVE.md` is the lab notebook: what each version found in Apple's binaries.
+When a click in the Wi-Fi menu does nothing, save that `ioreg` output before and after the click:
+`python3 tools/native-refused.py before.txt after.txt` shows which requests macOS made that the driver refused.
 
 Bluetooth: `ioreg -rc WTLWirelessBt -l | grep MtkBt`
 
