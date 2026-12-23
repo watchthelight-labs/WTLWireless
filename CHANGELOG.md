@@ -25,6 +25,8 @@ scripts under `tests/`); the tools that need macOS were not compiled there.
   spellings, all network names, the host name, the user name (3 or more characters, as whole words), serials and UUIDs are
   replaced. Without python3, or on a redaction error, it writes no archive and exits non-zero. Twelve hex digits in a property
   not named mac, addr, bssid or ether are kept unless that MAC is seen elsewhere.
+- The issue form asks for the archive of `mtk-report.sh`. It used to ask for the raw `ioreg` and `mtkwifi status` output, which
+  holds the address of the card and the names of networks nearby.
 - `make check` and `build.sh` share `tools/forbidden-symbols.txt`, and `make check` matches the symbol name instead of the whole
   `llvm-nm` line.
 - `gen_firmware.py` pins a hash prefix for each Wi-Fi blob, and the `MtkFirmware.c` rule depends on the blobs.

@@ -32,20 +32,26 @@ body:
       label: Network type (Wi-Fi reports)
       placeholder: open 5 GHz / WPA2-PSK 2.4 GHz / WPA3 ...
   - type: textarea
-    id: status
+    id: report
     attributes:
-      label: Output of mtkwifi status --json (Wi-Fi reports)
-      render: json
+      label: Report archive
+      description: >-
+        Run `bash tools/mtk-report.sh` from this repository (no sudo) and drop the .tar.gz that it puts on the Desktop here.
+        It replaces MAC addresses, network names, host and user names and serial numbers before it packs anything.
+      placeholder: Drop mtk-report-<date>.tar.gz here
   - type: textarea
-    id: ioreg
+    id: raw
     attributes:
-      label: Output of ioreg -r -c WTLWireless -l -w0 (Wi-Fi) or ioreg -rc WTLWirelessBt -l | grep MtkBt (Bluetooth)
-      description: Counters and state only; the driver never publishes keys. tools/mtk-report.sh collects all of it in one archive.
+      label: Raw output, only if the script does not run
+      description: >-
+        `mtkwifi status --json` and `ioreg -r -c WTLWireless -l -w0` for Wi-Fi, `ioreg -rc WTLWirelessBt -l | grep MtkBt` for
+        Bluetooth. Issues are public, and this text holds the address of the card and the names of networks near you: remove
+        them first. Keys are never in it.
       render: text
   - type: textarea
     id: profiler
     attributes:
-      label: Bluetooth reports, first 20 lines of system_profiler SPBluetoothDataType (remove addresses if you like)
+      label: Bluetooth reports, first 20 lines of system_profiler SPBluetoothDataType (remove the addresses first)
       render: text
   - type: textarea
     id: what
