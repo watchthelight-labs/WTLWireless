@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+
+Not run on hardware: every change below is proven on a host only (`tests/run.sh`, `tests/hwtrace/run.sh` and the other
+scripts under `tests/`); the tools that need macOS were not compiled there.
+
+- Core: the `mtkfe` boot-arg is read with `PE_parse_boot_argn`, because MacKernelSDK has no `PE_parse_boot_arg_str`.
+- `tests/hwtrace` builds and runs on Linux too (byte order header, `strlcpy`, `nm -U`, and a copy from an empty vector that
+  UBSan stopped on).
+- `tests/hwtrace` reports waits that do not finish, keeps long trace lines whole, stops a hung run after 120 s, and checks
+  every 32-bit DMA request in the source. Its usage line lists all options. `selftest.sh` runs with GNU sed.
+- `tests/hwtrace` can fail every allocation, wait and firmware reply of the bring-up once (1134 places, one run each), and
+  can take the card off the bus from every register access on (2217 points). A run passes when the driver stops and says so,
+  recovers, or leaves a trace; a crash, a hang, a leaked object or DMA block and DMA left enabled after `stop()` fail it.
+  Cases that are accepted are in `tests/hwtrace/fault-accepted.txt`, each with its reason. `run.sh` runs the sweep, several cases at a time.
+- The sweep found one defect, not fixed on this branch: when the card is gone during `hwStart` or `reload`, `ringReset` takes
+  `0xffff` as the ring index from the dma_idx register and `rxArm` writes descriptors at that index, far outside the ring.
+  Reproduce with `hwtrace out.txt --gone 40`. The list has an entry for it that comes out with the fix.
+- `tests/hwtrace/chips.sh` checks every row of the chip table (unique IDs, firmware blobs, fixed map, RX rings and interrupt
+  bits, prefetch table, reset path, capabilities).
+- `fault-selftest.sh` and `chips-selftest.sh` give a copy of the sources one deliberate defect and require that it is caught.
+- `mtk-report.sh` redacts before the archive is written (new `tools/mtk-redact.py`, needs python3 3.9 or newer): all MAC
+  spellings, all network names, the host name, the user name (3 or more characters, as whole words), serials and UUIDs are
+  replaced. Without python3, or on a redaction error, it writes no archive and exits non-zero. Twelve hex digits in a property
+  not named mac, addr, bssid or ether are kept unless that MAC is seen elsewhere.
+- `make check` and `build.sh` share `tools/forbidden-symbols.txt`, and `make check` matches the symbol name instead of the whole
+  `llvm-nm` line.
+- `gen_firmware.py` pins a hash prefix for each Wi-Fi blob, and the `MtkFirmware.c` rule depends on the blobs.
+- `mtkwifi` prints UTF-8 network names, removes its temp file after a failed save, refuses a key file that is not root-owned or
+  is group or other accessible, and shows `rx_pn_replays` in status. The README lists the `pmk` command.
+- `make test` and a new GitHub workflow run all host tests.
+  `tests/tools` fails when a `tests/*/run.sh` is missing from `make test`, the workflow or the README.
+
 ## 0.15.5 (2026-11-26): 5.9 GHz power limits, firmware command status
 
 Two small changes in the core, both taken from what mt76 changed in November 2026. The Wi-Fi menu part and the Bluetooth

@@ -39,7 +39,7 @@ for s in $SRCS; do
     esac
     pids+=($!)
 done
-for h in model.cpp host_shim.cpp trace_main.cpp; do
+for h in model.cpp host_shim.cpp trace_main.cpp fault.cpp; do
     o="$B/obj/hw_$h.o"; objs+=("$o")
     clang++ $CXXF -c "$HW/$h" -o "$o" &
     pids+=($!)
@@ -47,4 +47,5 @@ done
 fail=0
 for p in "${pids[@]}"; do wait "$p" || fail=1; done
 [ $fail = 0 ] || { echo "build.sh: compile failed" >&2; exit 1; }
-clang++ $UBSAN "${objs[@]}" "$FWDIR/MtkFirmware.o" -o "$B/hwtrace"
+LDF=""; [ "$(uname)" = Darwin ] || LDF=-rdynamic      # dladdr finds the driver's own function names on Linux too
+clang++ $UBSAN $LDF "${objs[@]}" "$FWDIR/MtkFirmware.o" -o "$B/hwtrace"

@@ -16,7 +16,7 @@ A7927="--pcidev 7927 --chip 7927 --bootarg mtk7927=1 --lnkctl 43"
 "$OUT/ref-build/hwtrace" "$OUT/ref7927.txt" $A7927
 
 fail=0
-# name | file | sed expression (BSD sed) | what it stands for
+# name | file | sed expression (works with BSD and GNU sed) | what it stands for
 run_case() {
     local name="$1" file="$2" expr="$3" what="$4"
     local d="$OUT/$name"
@@ -24,7 +24,8 @@ run_case() {
     cp "$MAIN/Makefile" "$d/src/"
     for f in "$SRC"/*.cpp "$SRC"/*.c "$SRC"/*.h "$SRC"/*.hpp; do cp "$f" "$d/src/$SUB/"; done
     if [ "$expr" != "-" ]; then
-        sed -i '' "$expr" "$d/src/$SUB/$file"
+        sed -i.bak "$expr" "$d/src/$SUB/$file"      # -i with a suffix works with BSD sed on macOS and GNU sed on Linux
+        rm -f "$d/src/$SUB/$file.bak"
         if cmp -s "$SRC/$file" "$d/src/$SUB/$file"; then echo "selftest: $name: the sed expression matched nothing" >&2; fail=1; return; fi
     fi
     "$HW/build.sh" "$d/src" "$d/build"

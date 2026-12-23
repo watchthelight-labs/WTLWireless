@@ -28,6 +28,7 @@
 #include <unistd.h>
 #include "MtkUserApi.h"
 #include "MtkCrypto.h"
+#include "mtktext.h"
 
 static const char *kNetParent = "/Library/Application Support/legion";
 static const char *kNetDir = "/Library/Application Support/legion/mtkwifi";
@@ -152,21 +153,13 @@ static void sec_text(const struct mtk_scan_result *r, char *out, size_t n) {
     snprintf(out, n, "%s%s%s%s", sec[r->security & 3], akm, grp, mfp);
 }
 
-static void print_ssid(const char *s, uint8_t len) {
-    if (!len) { fputs("(hidden)", stdout); return; }
-    for (int i = 0; i < len; i++) putchar((s[i] >= 0x20 && s[i] <= 0x7e) ? s[i] : '?');
+// valid UTF-8 names print as they are (mtktext.h); returns the characters written
+static int print_ssid(const char *s, uint8_t len) {
+    if (!len) { fputs("(hidden)", stdout); return 8; }
+    return mtk_fprint_ssid(stdout, s, len);
 }
 
-static void json_str(const char *s, size_t len) {
-    putchar('"');
-    for (size_t i = 0; i < len; i++) {
-        unsigned char ch = (unsigned char)s[i];
-        if (ch == '"' || ch == '\\') { putchar('\\'); putchar(ch); }
-        else if (ch < 0x20 || ch > 0x7e) printf("\\u%04x", ch);
-        else putchar(ch);
-    }
-    putchar('"');
-}
+static void json_str(const char *s, size_t len) { mtk_fprint_json_str(stdout, s, len); }
 
 static int cmd_status(io_connect_t c, int json) {
     struct mtk_status st;
@@ -178,9 +171,9 @@ static int cmd_status(io_connect_t c, int json) {
         json_str(st.ssid, st.ssid_len);
         printf(",\"last_result\":\"%s\",\"bss_count\":%u,\"scans\":%u,\"joins\":%u,\"join_failures\":%u,\"rejoins\":%u,"
                "\"eapol\":{\"m1\":%u,\"m2\":%u,\"m3\":%u,\"m4\":%u,\"g1\":%u,\"g2\":%u,\"bad_mic\":%u,\"replays\":%u},"
-               "\"rx_no_pn\":%u,\"speed\":%llu}\n",
+               "\"rx_pn_replays\":%u,\"rx_no_pn\":%u,\"speed\":%llu}\n",
                result_name(st.last_result), st.bss_count, st.scans, st.joins, st.join_failures, st.rejoins, st.m1, st.m2,
-               st.m3, st.m4, st.g1, st.g2, st.bad_mic, st.eapol_replays, st.rx_no_pn, (unsigned long long)st.speed);
+               st.m3, st.m4, st.g1, st.g2, st.bad_mic, st.eapol_replays, st.rx_pn_replays, st.rx_no_pn, (unsigned long long)st.speed);
         return 0;
     }
     printf("state:      %s%s\n", state_name(st.state), st.scanning ? " (scanning)" : "");
@@ -197,6 +190,7 @@ static int cmd_status(io_connect_t c, int json) {
     printf("counters:   bss %u scans %u joins %u failures %u rejoins %u\n", st.bss_count, st.scans, st.joins, st.join_failures, st.rejoins);
     printf("handshake:  m1 %u m2 %u m3 %u m4 %u g1 %u g2 %u bad mic %u replays %u\n", st.m1, st.m2, st.m3, st.m4, st.g1, st.g2,
            st.bad_mic, st.eapol_replays);
+    printf("rx:         pn replays %u, no pn %u\n", st.rx_pn_replays, st.rx_no_pn);
     return 0;
 }
 
@@ -226,7 +220,7 @@ static int cmd_list(io_connect_t c, int json) {
         printf("%c%c ", (r[i].flags & MTK_BSS_CURRENT) ? '>' : ' ', (r[i].flags & MTK_BSS_JOINABLE) ? '*' : ' ');
         int w = 0;
         if (!r[i].ssid_len) { fputs("(hidden)", stdout); w = 8; }
-        else { print_ssid(r[i].ssid, r[i].ssid_len); w = r[i].ssid_len; }
+        else w = print_ssid(r[i].ssid, r[i].ssid_len);
         for (; w < 32; w++) putchar(' ');
         printf(" %3u %5d  %-24s %us\n", r[i].channel, r[i].rssi, sec, r[i].age_ms / 1000);
     }
@@ -252,6 +246,13 @@ static int load_nets(void) {
     if (fd < 0) return errno == ENOENT ? 0 : -1;
     struct stat sb;
     if (fstat(fd, &sb) || sb.st_size <= 0 || sb.st_size > 1 << 20) { close(fd); return -1; }
+    // the file holds the keys: only root's own, with no group or other access, is trusted
+    if (sb.st_uid != 0 || (sb.st_mode & 077)) {
+        fprintf(stderr, "mtkwifi: %s must be owned by root with mode 0600 (it is uid %u, mode %o); not reading it\n", kNetFile,
+                (unsigned)sb.st_uid, (unsigned)(sb.st_mode & 07777));
+        close(fd);
+        return -1;
+    }
     uint8_t *buf = malloc((size_t)sb.st_size);
     ssize_t got = buf ? read(fd, buf, (size_t)sb.st_size) : -1;
     close(fd);
@@ -318,11 +319,11 @@ static int save_nets(void) {
     if (fd < 0) die("open %s: %s", tmp, strerror(errno));
     (void)fchown(fd, 0, 0);
     ssize_t len = CFDataGetLength(data);
-    if (write(fd, CFDataGetBytePtr(data), (size_t)len) != len) die("write %s: %s", tmp, strerror(errno));
-    (void)fsync(fd);
+    if (write(fd, CFDataGetBytePtr(data), (size_t)len) != len) { int e = errno; close(fd); unlink(tmp); die("write %s: %s", tmp, strerror(e)); }
+    if (fsync(fd)) { int e = errno; close(fd); unlink(tmp); die("fsync %s: %s", tmp, strerror(e)); }
     close(fd);
     CFRelease(data);
-    if (rename(tmp, kNetFile)) die("rename %s: %s", kNetFile, strerror(errno));
+    if (rename(tmp, kNetFile)) { int e = errno; unlink(tmp); die("rename %s: %s", kNetFile, strerror(e)); }
     return 0;
 }
 

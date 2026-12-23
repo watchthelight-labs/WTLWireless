@@ -1,0 +1,4 @@
+^_{2,3}(cxa_|Unwind|gxx_)
+^__ZTV.*__cxxabiv
+^__Znw
+^__Zdl
