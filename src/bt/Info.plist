@@ -73,9 +73,36 @@
 				<integer>13826</integer>
 				<integer>13827</integer>
 				<integer>13828</integer>
+				<integer>13832</integer>
+				<integer>13833</integer>
+				<integer>13843</integer>
+				<integer>13861</integer>
+				<integer>13863</integer>
+				<integer>13864</integer>
+				<integer>13872</integer>
+				<integer>13873</integer>
 			</array>
 			<key>idVendor</key>
 			<integer>5075</integer>
+		</dict>
+		<key>MT7925 Bluetooth, Quectel ids (2c7c)</key>
+		<dict>
+			<key>CFBundleIdentifier</key>
+			<string>org.watchthelight.WTLWireless.Bt</string>
+			<key>IOClass</key>
+			<string>WTLWirelessBt</string>
+			<key>IOProviderClass</key>
+			<string>IOUSBHostInterface</string>
+			<key>bConfigurationValue</key>
+			<integer>1</integer>
+			<key>bInterfaceNumber</key>
+			<integer>0</integer>
+			<key>idProductArray</key>
+			<array>
+				<integer>28681</integer>
+			</array>
+			<key>idVendor</key>
+			<integer>11388</integer>
 		</dict>
 		<key>MT7925 Bluetooth, MediaTek ids (0e8d)</key>
 		<dict>

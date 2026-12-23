@@ -277,7 +277,7 @@ IOReturn WTLWirelessNativeIf::gatedSetMac(OSObject *owner, void *mac, void *rc, 
 // +0x44. Header: +0 u32 ie_len, +4 u16 channel spec (d11ac: bits 0-7 center channel, 8-10 control sideband, 0x1000/0x1800/0x2000 = 20/40/80 MHz, 0xc000 = 5 GHz; MtkChanspec.h), +6 ssid[32],
 // +0x26 ssid_len, +0x27 channel, +0x29 bssid[6], +0x30 s32 rssi, +0x34 s32 noise, +0x38 u16 beacon interval, +0x3a u16
 // capability, +0x3c u32 (new on 25G241, read only when flag bit 18 is set: left 0), +0x40 u32 flags (2 always, 0x80 from a
-// beacon rather than a probe response, 0x4000 rssi valid). 24H32 had the flags at +0x3c and the IEs at +0x40 (itlmt7925Native).
+// beacon rather than a probe response, 0x4000 rssi valid, not set for the core's -127 = unknown). 24H32 had the flags at +0x3c and the IEs at +0x40 (itlmt7925Native).
 // Then 0xed, scan done, a 4-byte status (0 = ok), which WCLScanManager::scanDoneEventHandler ends the request with.
 namespace {
 const uint32_t kEventScanResult = 0xc9, kEventScanDone = 0xed;
@@ -295,7 +295,7 @@ void buildBeacon(uint8_t *m, const mtk_bss_info &b) {
     store<int32_t>(m, 0x30, b.rssi);
     store<uint16_t>(m, 0x38, b.beacon_interval);
     store<uint16_t>(m, 0x3a, b.capability);
-    store<uint32_t>(m, mtkabi::kBeaconFlags, 2u | (b.probe_resp ? 0u : 0x80u) | (b.rssi ? 0x4000u : 0u));
+    store<uint32_t>(m, mtkabi::kBeaconFlags, 2u | (b.probe_resp ? 0u : 0x80u) | (b.rssi != -127 ? 0x4000u : 0u));
     memcpy(m + kBeaconHeader, b.ie, ieLen);
 }
 } // namespace
@@ -493,19 +493,25 @@ IOReturn WTLWirelessNativeIf::setWCL_ASSOCIATE(apple80211AssocCandidates *d) {
         memcpy(p.bssid, b + 0x21c, 6);
         if ((p.bssid[0] & 1) || !(p.bssid[0] | p.bssid[1] | p.bssid[2] | p.bssid[3] | p.bssid[4] | p.bssid[5])) bzero(p.bssid, 6);
     }
-    if (assocTraced < 8) nativeTrace(ctl, "assoc:candidates %u bssid %02x:%02x:%02x:%02x:%02x:%02x rest %02x%02x%02x%02x%02x%02x %02x%02x%02x%02x%02x%02x",
-                                     nCand, p.bssid[0], p.bssid[1], p.bssid[2], p.bssid[3], p.bssid[4], p.bssid[5],
-                                     b[0x222], b[0x223], b[0x224], b[0x225], b[0x226], b[0x227], b[0x228], b[0x229], b[0x22a], b[0x22b], b[0x22c], b[0x22d]);
+    if (useCandidate && assocTraced < 8)   // the bytes past +0x214 are only read when candidates are on (unverified on Sequoia)
+        nativeTrace(ctl, "assoc:candidates %u bssid %02x:%02x:%02x:%02x:%02x:%02x rest %02x%02x%02x%02x%02x%02x %02x%02x%02x%02x%02x%02x",
+                    nCand, p.bssid[0], p.bssid[1], p.bssid[2], p.bssid[3], p.bssid[4], p.bssid[5],
+                    b[0x222], b[0x223], b[0x224], b[0x225], b[0x226], b[0x227], b[0x228], b[0x229], b[0x22a], b[0x22b], b[0x22c], b[0x22d]);
     int rc = -2;
+    IOLockLock(lock);
+    bool oldDone = joinDone;
+    uint32_t oldPolls = joinPolls;
+    joinDone = false;                                 // before the core starts: its result can land at once (cbJoinResult)
+    joinPolls = 0;
+    IOLockUnlock(lock);
     if (coreLoop->runAction(gatedJoin, this, &p, &rc) != kIOReturnSuccess) rc = -2;
     bzero(&p, sizeof(p));
-    if (rc != 0) { nativeTrace(ctl, "assoc:core join=%d", rc); return rc == -1 ? kIOReturnBadArgument : kIOReturnNotReady; }
+    if (rc != 0) { IOLockLock(lock); joinDone = oldDone; joinPolls = oldPolls; IOLockUnlock(lock);   // refused: an earlier join keeps its state
+        nativeTrace(ctl, "assoc:core join=%d", rc); return rc == -1 ? kIOReturnBadArgument : kIOReturnNotReady; }
     IOLockLock(lock);
     wantSsidLen = (uint8_t)ssidLen;
     memcpy(wantSsid, b + 0x20, ssidLen);
-    joinDone = false;
     joinActive = true;
-    joinPolls = 0;
     joinsRequested++;
     IOLockUnlock(lock);
     return kIOReturnSuccess;
@@ -779,9 +785,9 @@ void WTLWirelessNativeIf::serviceJoin() {
     }
     IOLockLock(lock);
     bool done = joinDone, timeout = ++joinPolls >= kJoinTimeoutPolls;
-    int result = joinResult;
-    uint8_t bssid[6];
-    memcpy(bssid, joinBssid, 6);
+    int result = done ? joinResult : (int)MTK_JOIN_PENDING;                        // no answer: these two are from an earlier join
+    uint8_t bssid[6] = {};
+    if (done) memcpy(bssid, joinBssid, 6);
     IOLockUnlock(lock);
     bool poll = (joinPolls % 10) == 0;                                             // the status every 100 ms
     bool up = false;
@@ -824,11 +830,11 @@ void WTLWirelessNativeIf::postWclReady() {   // pollControl has already cleared 
     if (miscTraced++ < 12) nativeTrace(ctl, "wcl:driver available + interfaces ready posted (%u)", wclReadyPosts);
 }
 
-#if defined(MTK_ABI_SEQUOIA)
-// 0x167 HW_ADDR (slot 507 on 24H32): u32 version 1, the factory address at +4 (AppleBCMWLANCore::getHW_ADDR). WCL keeps it as
-// the address a join without a private address asks for.
+// 0x167 HW_ADDR (slot 507 on 24H32, 511 on Tahoe): u32 version 1, the factory address at +4 (AppleBCMWLANCore::getHW_ADDR). WCL
+// keeps it as the address a join without a private address asks for. Defined on both generations because the generated
+// declarations list it on both; commandAllowed admits 0x167 on Sequoia only, so Tahoe never reaches it.
 IOReturn WTLWirelessNativeIf::getHW_ADDR(apple80211_hw_mac_address *d) {
-    nativeCall(ctl, 'S', 507);
+    nativeCall(ctl, 'S', MTK_SLOT(511, 507));
     if (!d || !ctl) return kIOReturnBadArgument;
     store<uint32_t>(d, 0, 1);
     memcpy((uint8_t *)d + 4, ctl->stationAddress(), 6);
@@ -836,7 +842,6 @@ IOReturn WTLWirelessNativeIf::getHW_ADDR(apple80211_hw_mac_address *d) {
     if (miscTraced++ < 12) nativeTrace(ctl, "wcl:hw addr %02x:%02x:%02x:%02x:%02x:%02x", m[0], m[1], m[2], m[3], m[4], m[5]);
     return kIOReturnSuccess;
 }
-#endif
 
 IOReturn WTLWirelessNativeIf::setDBRG_ENTROPY(apple80211_drbg_entropy *d) { nativeCall(ctl, 'S', MTK_SLOT(662, 654)); return d ? kIOReturnSuccess : kIOReturnBadArgument; }
 

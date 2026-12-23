@@ -25,6 +25,10 @@ scripts under `tests/`); the tools that need macOS were not compiled there.
   spellings, all network names, the host name, the user name (3 or more characters, as whole words), serials and UUIDs are
   replaced. Without python3, or on a redaction error, it writes no archive and exits non-zero. Twelve hex digits in a property
   not named mac, addr, bssid or ether are kept unless that MAC is seen elsewhere.
+- The issue form asks for the archive of `mtk-report.sh`. It used to ask for the raw `ioreg` and `mtkwifi status` output, which
+  holds the address of the card and the names of networks nearby.
+- `mtk-report.sh` also writes `kern.osversion`, the build of the running kernel. On one 26.7.3 machine `sw_vers` still printed the
+  build of 26.7.2 (from shaderforge's pull request 33).
 - `make check` and `build.sh` share `tools/forbidden-symbols.txt`, and `make check` matches the symbol name instead of the whole
   `llvm-nm` line.
 - `gen_firmware.py` pins a hash prefix for each Wi-Fi blob, and the `MtkFirmware.c` rule depends on the blobs.
@@ -69,6 +73,25 @@ scripts under `tests/`); the tools that need macOS were not compiled there.
   beacon loss decisions with `mtkcsa=1` (they ran on no host test before); `stop()` waiting for a running front end fallback
   (`--bootarg mtkfe=native --stopbusy`); and the user client reading the core pointer once (checked as text, the user client is
   not part of the harness). The shim hands the `mtkfe` text to the core again when a run names it.
+- Native: Tahoe builds define `getHW_ADDR` (in the source of 0.15.4 and 0.15.5 the Tahoe builds declare it without defining it).
+- Native: the join state is cleared before the core starts the join and put back when the core refuses the join; the candidate
+  list bytes are traced only when candidates are on; a scan result with no measured RSSI (-127) no longer carries the
+  RSSI-valid flag.
+- Native: a join that gets no answer within 30 seconds is traced as `result=1` (pending) and reported without an address. It used
+  to carry the result and the access point of an earlier join.
+- `tools/native-refused.py` lists the requests of macOS that the native front end refuses, from one `ioreg` output or from two,
+  before and after a click. Every version so far already counts them in `MtkNativeCalls`, so no special build is needed.
+- Bluetooth: a silent FUNC_CTRL after a fresh firmware download now triggers the subsystem reset too, as Linux does for the 7925.
+- Bluetooth: `MtkBtFuncCtrlStatus` is published only when the event carries a status word; `MtkBtFuncCtrlLen` and
+  `MtkBtFuncCtrlFlag` are new. The old `0xffff` was the loader's own marker, not a value from the chip.
+- Bluetooth: log appends are locked; the USB interface is retained; `stop()` waits for the worker in every case, for about five
+  seconds at most in total; the loader refuses to start while the archived `MtkBt.kext` is loaded and sets `MtkBtConflict`.
+- Bluetooth: eight more `13D3` MT7925 ids (3608, 3609, 3613, 3625, 3627, 3628, 3630, 3631) and Quectel `2C7C:7009` are matched,
+  from Linux `btusb`. Nobody has run them here.
+- Docs: the sleep protection write is described as unverified (no matching Linux change found; mt76 names the bit
+  `SLPPROT_EN`), and the poll timeouts, Wi-Fi off in the menu and the trace contents as they behave.
+- Tests: `tests/native` static checks, the `tests/bt` plist id check and a host harness for the Bluetooth loader (builds on
+  Windows and Linux). `make test`, the workflow and the README list `tests/bt/run.sh` with the others.
 
 ## 0.15.5 (2026-11-26): 5.9 GHz power limits, firmware command status
 
@@ -480,7 +503,7 @@ The kext stops assuming an MT7925. With MtkWlan 0.13.0 it asks the driver (core 
 ### 0.2.2 (2026-10-18)
 
 - Matches MediaTek `0E8D:0717`, the AMD RZ717 card on AM5 desktop boards (first seen on an ASRock X870 Steel Legend WiFi running Tahoe).
-- Sleep protection bypass: bit 1 of register `0x18011100` (`MT_HW_EMI_CTL`) is set through the uhw path before every download pass and again after firmware activation, before FUNC_CTRL. This is the linux-bluetooth patch "Bluetooth: btmtk: Fix MT7925 WMT command timeout due to sleep protection" (2026-05-31) for the `0717` id: on some boards the BT core wakes with the protection active, ignores WMT commands and the first download query gets no event. It is a precaution, since the first `0717` report (ASRock X870) loaded its firmware fine without it. A failed register access is logged (`MtkBtSlpProt`) and the start carries on as 0.2.1 did.
+- Sleep protection bypass: bit 1 of register `0x18011100` (`MT_HW_EMI_CTL`) is set through the uhw path before every download pass and again after firmware activation, before FUNC_CTRL. It follows a linux-bluetooth patch titled "Bluetooth: btmtk: Fix MT7925 WMT command timeout due to sleep protection" (2026-05-31) for the `0717` id: the idea is that on some boards the BT core wakes with the protection active, ignores WMT commands and the first download query gets no event. No such change was found in the Linux `btmtk.c` history (mt76 names the bit `MT_HW_EMI_CTL_SLPPROT_EN`), so the effect is unverified. It is a precaution, since the first `0717` report (ASRock X870) loaded its firmware fine without it. A failed register access is logged (`MtkBtSlpProt`) and the start carries on as 0.2.1 did.
 - `MtkBtVersion` now reports the real version (it said 0.2.0 in 0.2.1).
 
 ### 0.2.1 (2026-10-18)

@@ -4,7 +4,7 @@
 // property does (ioreg -l). nativeTrace appends "; <text>" to MtkNativeTrace on the entry (first 1500 bytes), then to
 // MtkNativeTraceTail; MtkNativeLast always holds the newest line. nativeCall counts (kind, id) pairs, for example which
 // requests userland sends and which handler stubs it reaches, and publishes them as MtkNativeCalls when an entry is new or
-// its count reaches a power of two. Nothing here touches packet bytes, keys or network names.
+// its count reaches a power of two. Nothing here touches packet bytes, keys or network names. The traces do hold the access point's BSSID and this machine's Wi-Fi address.
 #pragma once
 #include <IOKit/IORegistryEntry.h>
 #include <stdint.h>

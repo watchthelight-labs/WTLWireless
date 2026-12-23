@@ -45,9 +45,11 @@ their code, history and open issues are here.
 
 The Bluetooth half of the card is a USB device, and MT7925 cards from different makers carry different USB ids
 for it. The Bluetooth part matches every id the Linux
-`btusb` driver lists for the MT7925 (2026-10): Foxconn `0489:E111 E113 E118 E11E E124 E139 E13A E0FA E10F E110 E116 E14E
-E14F E150 E151`, IMC Networks `13D3:3588 3602 3603 3604`, MediaTek `0E8D:8C38`, plus MediaTek `0E8D:0717`, the AMD RZ717
-card on AM5 desktop boards (ASRock X870 Steel Legend WiFi and others). Tested: `0E8D:8C38` (HP OMEN 16-ap1xxx on MtkBt 0.2.4, reported in [Game-5040/hackintosh-hp-8f06-macos26](https://github.com/Game-5040/hackintosh-hp-8f06-macos26)), `0489:E111` (the Legion 5 15IAX10) and
+`btusb` driver lists for the MT7925 (`btusb_main.c`, 2026-12): Foxconn `0489:E111 E113 E118 E11E E124 E139 E13A E0FA E10F
+E110 E116 E14E E14F E150 E151`, IMC Networks `13D3:3588 3602 3603 3604 3608 3609 3613 3625 3627 3628 3630 3631`, MediaTek
+`0E8D:8C38`, Quectel `2C7C:7009`, plus MediaTek `0E8D:0717`, the AMD RZ717
+card on AM5 desktop boards (ASRock X870 Steel Legend WiFi and others). The ids `13D3:3608` and after, and `2C7C:7009`,
+are matched since the change after 0.15.5 and nobody has run them here. Tested: `0E8D:8C38` (HP OMEN 16-ap1xxx on MtkBt 0.2.4, reported in [Game-5040/hackintosh-hp-8f06-macos26](https://github.com/Game-5040/hackintosh-hp-8f06-macos26)), `0489:E111` (the Legion 5 15IAX10) and
 `0E8D:0717` (ASRock X870 Steel Legend WiFi, macOS 26.7.1, controller On as THIRD_PARTY_DONGLE), `13D3:3602` (ASUS ROG
 Strix B860-G, macOS 26.7.2, [#4](https://github.com/watchthelight-labs/WTLWireless/issues/4)).
 A Dell Latitude 5421 on macOS 15.8.1 (24H32) with MtkBt 0.2.4 also reports `ready` ([#10](https://github.com/watchthelight-labs/WTLWireless/issues/10)). The firmware and the
@@ -57,16 +59,18 @@ loading protocol are the same for all of them. To see what your card reports:
 ioreg -p IOUSB -l -w0 | grep -E '"USB Product Name"|"idVendor"|"idProduct"'
 ```
 
-(ids print in decimal: 1161 = 0x0489, 5075 = 0x13D3, 3725 = 0x0E8D; 0x0717 is 1815). If no MediaTek device shows up,
+(ids print in decimal: 1161 = 0x0489, 5075 = 0x13D3, 3725 = 0x0E8D, 11388 = 0x2C7C; 0x0717 is 1815). If no MediaTek device shows up,
 the USB port it sits on is missing from your USB map, so fix the map before suspecting the loader. On AMD desktop boards
 check that USBToolBox actually attached to the chipset controller (a `UTB Version` property on it in ioreg); a map made
 on Windows can name the controller by an ACPI path macOS never exposes, and then the chipset ports stay at defaults.
 If your MediaTek id isn't in the list above, open an issue with the output and I will add it.
 
-The loader also sets the MT7925 sleep protection bypass that Linux added for the `0E8D:0717` flavour (see the changelog):
-with the protection active the chip takes the WMT download command and never answers. It is written for every card as a
-precaution; the Legion's `0489:E111` and the first `0717` report both loaded their firmware without it, and a card that
-does not answer the register read carries on.
+The loader also writes bit 1 of register `0x18011100` (the sleep protection bit, `MT_HW_EMI_CTL_SLPPROT_EN` in mt76),
+taken from a linux-bluetooth patch for the `0E8D:0717` flavour (see the changelog). The idea is that with the protection
+active the chip takes the WMT download command and never answers. That is unverified: no such change is in the Linux
+`btmtk.c` history we could find, and every captured log reads the bit as already set, so the write has changed nothing so
+far. It is sent for every card as a precaution; the Legion's `0489:E111` and the first `0717` report both loaded their
+firmware without it, and a card that does not answer the register read carries on.
 
 If `MtkBtState` is `ready` and `system_profiler SPBluetoothDataType` still shows the placeholder controller (Chipset
 `BCM_4350C2`, Address NULL), the loader did its job and `bluetoothd` is not adopting the dongle: check the two NVRAM
@@ -124,7 +128,7 @@ OpenCore 1.0.8) on macOS 26.7.1 (25G241), 26.7.2 (25G332), 26.7.3 (25G342) and t
 | Version | What it does | Result |
 |---|---|---|
 | 0.15.5 | the 0.15.4 code with a new version number | joins the saved network at boot on 25G416, `MtkNativeCoreOps` 6 |
-| 0.15.4 | a build for macOS 15.8.1 Sequoia (24H32): `ABI=24H32 ./build.sh`, by [Elezorn](https://github.com/Elezorn) (pull request 12). On Tahoe it answers `getHW_ADDR` and reports `MtkNativeAbiGeneration`; nothing else changes there | Tahoe: joins the saved network at boot on 25G416, `MtkNativeAbiGeneration` = `tahoe`. Sequoia: Elezorn's Dell Latitude 5421 on 24H32 (Wi-Fi menu, scans, WPA2 joins with and without a private address, also in Recovery); the release zip holds the Tahoe build, the Sequoia one is built from source |
+| 0.15.4 | a build for macOS 15.8.1 Sequoia (24H32): `ABI=24H32 ./build.sh`, by [Elezorn](https://github.com/Elezorn) (pull request 12). On Tahoe it reports `MtkNativeAbiGeneration`; nothing else changes there. In the source of 0.15.4 and 0.15.5 the Tahoe builds declare `getHW_ADDR` without defining it (fixed after 0.15.5); 0x167 is still not admitted on Tahoe | Tahoe: joins the saved network at boot on 25G416, `MtkNativeAbiGeneration` = `tahoe`. Sequoia: Elezorn's Dell Latitude 5421 on 24H32 (Wi-Fi menu, scans, WPA2 joins with and without a private address, also in Recovery); the release zip holds the Tahoe build, the Sequoia one is built from source |
 | 0.15.3 | noise and SNR in the link quality report behind boot-arg `mtknativelqmsnr=1` (off by default, not run yet); otherwise as 0.15.0 | joins the saved network at boot on 25G416, 5g44/80 at 866 Mbps |
 | 0.15.0 | version only; same code as 0.14.0 | joins the saved network at boot on 25G416, 5g157/80 at 866 Mbps |
 | 0.14.0 | moved into the bundle as `WTLWirelessNative.kext`; same code as 0.4.17 | joins the saved network at boot on 25G416, 5g44/80 at 866 Mbps; `MtkNativeCoreOps` 6 |
@@ -164,7 +168,7 @@ Versions before 0.14.0 in this table are those of `MtkBt.kext`.
 | 0.2.0 | Legion 5 15IAX10, macOS 26.7.1 (25G241), OpenCore 1.0.8, BlueToolFixup 2.7.2 | controller on at every boot since 2026-10-16; AirPods Pro pair, connect and play; `MtkBtState` = `ready`, 3 sections and 447,872 bytes sent, about 20 s from open to close on the current boot |
 | 0.1.0 | same laptop, macOS 15.8.1 (24H32) | first version that brought the controller up on cold boots |
 
-What the firmware answers for the FUNC_CTRL status word is not what Linux expects: this chip and firmware (build 20260813113236) return `0xffff` and Bluetooth still comes on, so the value is only recorded.
+This chip and firmware (build 20260813113236) answer FUNC_CTRL with the WMT header alone (7 or 8 bytes; the old loader did not log which) and no status word, flag 0. Linux treats a header-only answer as done, so Bluetooth coming on is the expected result. The loader publishes the length and flag (`MtkBtFuncCtrlLen`, `MtkBtFuncCtrlFlag`) and the status word only when there is one. Releases up to 0.15.5 showed `MtkBtFuncCtrlStatus` = `0xffff` for this case; that was the loader's own marker for "no status word", not something the chip sent.
 
 The MT7925 has two things `bluetoothd` on macOS Tahoe does not expect (an LE connection quirk that crash-loops `bluetoothd`, and a Read Clock reply that leaves AirPods silent). Those are not firmware loading problems and live in a separate Lilu plugin, [WTLLegionBtFix](https://github.com/watchthelight-labs/WTLLegionBtFix). You want both.
 
@@ -176,6 +180,7 @@ The MT7925 has two things `bluetoothd` on macOS Tahoe does not expect (an LE con
 - It can't join WPA3-SAE only, WPA2 with PSK-SHA256 only, networks that require management frame protection, WPA (TKIP pairwise) or enterprise (802.1X) networks. `mtkwifi list` marks these.
 - Any local process that can open the core's user client can read the scan results (names, addresses, channels, signal) and the name and address of the joined network. Only scan, join, disconnect and tune need an administrator. macOS puts the same data behind Location Services; this core does not, so on a shared machine treat the list as readable by every local user.
 - No roaming between access points of one network. No HE (802.11ax) or EHT; the association is VHT at 80 MHz.
+- Switching Wi-Fi off in the menu is only recorded (`MtkNativeTrace` shows `setPOWER=0 (recorded only)`); the radio stays on.
 - No sleep and wake handling, for Wi-Fi or Bluetooth. The laptop this runs on has sleep disabled. At power off and restart the Bluetooth loader turns the function off so the next boot starts clean.
 - Three firmware command timeouts in a row stop the driver until a reboot.
 - RX is polled every millisecond from a timer, not driven by the interrupt.
@@ -271,7 +276,7 @@ new names.
    macOS keeps its saved networks and paired devices.
 
 Do not run old and new together. If `MtkWlan.kext` is still loaded, the new driver leaves the card to it and says so
-in the `MtkConflict` property of the card's PCI device. In commands, the class names are now `WTLWireless`,
+in the `MtkConflict` property of the card's PCI device. The Bluetooth part does the same when `MtkBt.kext` is loaded: it leaves the chip alone and sets `MtkBtConflict` on the USB interface. That works when the old kext is already loaded as this one starts; a later load is not caught, so take `MtkBt.kext` out of the config in any case. In commands, the class names are now `WTLWireless`,
 `WTLWirelessNative` and `WTLWirelessBt`; the property names (`MtkState`, `MtkNative...`, `MtkBt...`) are unchanged.
 
 ### Without the Wi-Fi menu
@@ -316,9 +321,11 @@ Following a channel switch of the access point (the 802.11 channel switch announ
 
 `ioreg -r -c WTLWirelessNative -l -w0` holds the state of the Wi-Fi menu part: `MtkNativeTrace` (what happened, in order),
 `MtkNativeCalls` (every request the Family made, by slot or ioctl code, and every event we posted), `MtkNativeScan`,
-`MtkNativeJoin`, `MtkNativeMacFollow`, the data path counters `MtkNativeTx` / `MtkNativeRx`, and `MtkNativeAbi`. For
+`MtkNativeJoin`, `MtkNativeMacFollow`, the data path counters `MtkNativeTx` / `MtkNativeRx`, and `MtkNativeAbi`. The traces hold the BSSID of the access point and this machine's Wi-Fi address, never the network name, packet bytes or keys. For
 the Family's own view: `log show --last 5m --info --predicate 'process == "airportd" OR process == "kernel"' | grep -E
 'IOC DEBUG|AUTO-JOIN'`. `docs/NOTES-NATIVE.md` is the lab notebook: what each version found in Apple's binaries.
+When a click in the Wi-Fi menu does nothing, save that `ioreg` output before and after the click:
+`python3 tools/native-refused.py before.txt after.txt` shows which requests macOS made that the driver refused.
 
 Bluetooth: `ioreg -rc WTLWirelessBt -l | grep MtkBt`
 
@@ -336,7 +343,8 @@ Bluetooth: `ioreg -rc WTLWirelessBt -l | grep MtkBt`
 | `MtkBtEndpoints` | interrupt IN, bulk IN, bulk OUT addresses of interface 0 |
 | `MtkBtOpenTries` | attempts until the interface opened |
 | `MtkBtSections`, `MtkBtSectionsSent`, `MtkBtSectionsSkipped`, `MtkBtBytesSent`, `MtkBtBlocksSent` | download counters |
-| `MtkBtFuncCtrlStatus` | status word of the FUNC_CTRL event |
+| `MtkBtFuncCtrlLen`, `MtkBtFuncCtrlFlag` | length of the FUNC_CTRL event (7 or 8 when it is the header alone) and the flag byte of its header (0 = done) |
+| `MtkBtFuncCtrlStatus` | status word of the FUNC_CTRL event; absent when the event has none |
 | `MtkBtWarmPath`, `MtkBtSubsysReset` | only set when the warm-reboot handling ran |
 | `MtkBtSlpProt` | sleep protection bypass: `bypass set`, `was already bypassed`, `read failed`, `write failed` |
 | `MtkBtFuncOff` | where FUNC_CTRL 0 was sent (`stop`, `restart`, `power off`) or `failed` |
@@ -401,6 +409,7 @@ bash tests/native/run.sh      # channel encoding test of the Wi-Fi menu part
 bash tests/hwtrace/run.sh     # runs the bring-up against a fake MT7925 and records what the driver does to it
 bash tests/tools/run.sh       # firmware pins, the symbol check pattern, UTF-8 names of mtkwifi
 bash tests/report/run.sh      # mtk-report.sh against a fake Mac: nothing private may reach the archive
+bash tests/bt/run.sh          # USB ids in the Bluetooth Info.plist, and the Bluetooth loader against a scripted chip
 tools/bundle/make-bundle.sh   # the release zip from out/
 ```
 
@@ -466,7 +475,7 @@ The long version, with the threading rules, why RX is polled and the warm-reboot
 | `tools/kcabi/` | dumps a build's kernel ABI and generates the headers |
 | `tools/bundle/`, `tools/recovery/` | the release zip and its Recovery folder |
 | `tests/` | host tests and the Python oracle for the WPA2 code; `tests/native/` for the channel encoding |
-| `tests/tools/`, `tests/report/` | host tests for the helper scripts and for the redaction of the report archive |
+| `tests/tools/`, `tests/report/`, `tests/bt/` | host tests for the helper scripts, for the redaction of the report archive and for the Bluetooth loader |
 | `tests/hwtrace/` | host harness: the real driver sources against a fake MT7925; `compare.sh <tag>` shows whether a change alters any register access or firmware command |
 
 ## Credits

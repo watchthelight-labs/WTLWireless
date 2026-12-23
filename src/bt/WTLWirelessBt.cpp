@@ -44,8 +44,9 @@
 //   * a pass that fails after the chip already holds part of the firmware (a section reported loaded or sent in
 //     this pass), or any failed block, counts as "half-loaded": the MT7925 subsystem reset of
 //     btmtk_usb_subsys_reset runs and the whole download is repeated, at most kMaxResets times. Since 0.2.3 the
-//     same goes for a download that "succeeds" by reusing sections from the previous boot but whose FUNC_CTRL then
-//     gets no event (issue #1: sections 0 and 1 already loaded, section 2 sent, FUNC_CTRL silent);
+//     same goes for a download that "succeeds" but whose FUNC_CTRL then gets no event: with sections reused from the
+//     previous boot (issue #1: sections 0 and 1 already loaded, section 2 sent, FUNC_CTRL silent) and, as in Linux,
+//     after a fresh download too;
 //   * when the very first WMT query gets no event, an HCI Read Local Version is sent first; a Command Complete on
 //     the interrupt endpoint means the firmware is up and the device is left as it is (as in 0.1);
 //   * at system power off / restart (IOPMrootDomain priority interest) and in stop(), WMT FUNC_CTRL 0 is sent as
@@ -102,7 +103,7 @@ constexpr uint32_t kEpRstInOut = 0x00010001;    // MTK_EP_RST_IN_OUT_OPT
 constexpr uint32_t kUdmaIntStaBt = 0x74000024;  // MTK_UDMA_INT_STA_BT
 constexpr uint32_t kUdmaIntStaBt1 = 0x74000308; // MTK_UDMA_INT_STA_BT1
 constexpr uint32_t kHwEmiCtl = 0x18011100;      // MT_HW_EMI_CTL (mt792x_regs.h): BT core sleep protection
-constexpr uint32_t kSlpProtBypass = 0x00000002;  // bit 1: SLPPROT bypass, the chip answers WMT while it is set
+constexpr uint32_t kSlpProtBypass = 0x00000002;  // bit 1 (SLPPROT_EN in mt76; "bypass" is what the source of this write calls it)
 
 // patch status, as btmtk_usb_hci_wmt_sync maps the PATCH_DWNLD event flag
 enum { PATCH_UNDONE = 0, PATCH_PROGRESS = 1, PATCH_DONE = 2 };
@@ -147,10 +148,11 @@ public:
     void free() override;
 
 private:
-    IOUSBHostInterface *intf = nullptr;
+    IOUSBHostInterface *intf = nullptr;   // retained in start(), released in free(): the worker may outlive stop()
     IOUSBHostPipe *intrPipe = nullptr;
     IOBufferMemoryDescriptor *intrBuf = nullptr;
     IOLock *lock = nullptr;            // one USB session at a time: the worker, or the FUNC_CTRL 0 at shutdown
+    IOLock *logLock = nullptr;         // log / loglen: the worker and the power off thread both say things
     IONotifier *pmNotifier = nullptr;  // IOPMrootDomain priority interest (power off / restart)
     uint8_t *cmd = nullptr, *ev = nullptr;
     volatile bool stopping = false, intrStop = false, intrBusy = false, opened = false;
@@ -177,7 +179,8 @@ private:
     bool openInterface(uint32_t timeoutMs);
     bool beginSession(uint32_t timeoutMs);
     void endSession();
-    void funcOff(const char *why);
+    bool funcOff(const char *why);
+    void waitForWorker();
     static IOReturn pmHandler(void *target, void *ref, UInt32 type, IOService *provider, void *arg, vm_size_t size);
     void findEndpoints();
     IOReturn ctrl(uint8_t type, uint8_t req, uint16_t value, uint16_t index, void *buf, uint16_t len, uint32_t *done);
@@ -221,13 +224,17 @@ void WTLWirelessBt::vsay(bool error, const char *fmt, va_list ap) {
     if (error)
         setProperty("MtkBtLastError", line);
     size_t n = strlen(line);
-    if (loglen + n + 2 >= sizeof(log))   // keep the beginning, that is where things go wrong
-        return;
-    memcpy(log + loglen, line, n);
-    loglen += n;
-    log[loglen++] = ';';
-    log[loglen] = 0;
-    setProperty("MtkBtLog", log);
+    if (logLock)
+        IOLockLock(logLock);
+    if (loglen + n + 2 < sizeof(log)) {   // keep the beginning, that is where things go wrong
+        memcpy(log + loglen, line, n);
+        loglen += n;
+        log[loglen++] = ';';
+        log[loglen] = 0;
+        setProperty("MtkBtLog", log);
+    }
+    if (logLock)
+        IOLockUnlock(logLock);
 }
 
 IOReturn WTLWirelessBt::ctrl(uint8_t type, uint8_t req, uint16_t value, uint16_t index, void *buf, uint16_t len, uint32_t *done) {
@@ -284,12 +291,14 @@ bool WTLWirelessBt::uhwWrite(uint32_t reg, uint32_t val) {
     return true;
 }
 
-// Sleep protection bypass for the 7925 (linux-bluetooth, 2026-05-31, "Bluetooth: btmtk: Fix MT7925 WMT command
-// timeout due to sleep protection"): with SLPPROT active the BT core ignores WMT commands, so the download query
-// gets no event (seen on the 0e8d:0717 flavour, the AMD RZ717 on desktop boards). Linux reads 0x18011100 through
-// the uhw path, sets bit 1 and writes it back, before the download and again after activation (activation turns
-// the protection back on, so FUNC_CTRL would time out too). Best effort here: a failed access is logged and the
-// start carries on, since the 0489:E111 came up for months without this write.
+// Sleep protection write for the 7925, taken from a linux-bluetooth patch described as "Bluetooth: btmtk: Fix MT7925
+// WMT command timeout due to sleep protection" (2026-05-31): with SLPPROT active the BT core is said to ignore WMT
+// commands, so the download query gets no event (the 0e8d:0717 flavour, the AMD RZ717 on desktop boards). The patch
+// reads 0x18011100 through the uhw path, sets bit 1 and writes it back, before the download and again after
+// activation. UNVERIFIED: no such change is in Linux btmtk.c history through 2026-12, mt76 names bit 1 of this register
+// SLPPROT_EN and sets it (mt7925/pci.c), and every captured log reads it as already set, so the write has changed
+// nothing so far. Best effort: a failed access is logged and the start carries on, since the 0489:E111 came up for
+// months without this write.
 bool WTLWirelessBt::slpProtBypass(const char *when) {
     uint32_t v = 0;
     if (!uhwRead(kHwEmiCtl, &v)) {
@@ -476,7 +485,10 @@ bool WTLWirelessBt::hciAlive() {
 //   CONNV3 |= BIT(5); re-read; CONNV3 = (CONNV3 & 0xFFFF00FF) | BIT(13); EP_RST_OPT = 0x00010001; re-read;
 //   CONNV3 |= BIT(0); UDMA_INT_STA_BT = 0xFF + read back; UDMA_INT_STA_BT1 = 0xFF + read back; msleep(100);
 // then readx_poll_timeout(btmtk_usb_reset_done) every 20 ms for 1 s, and btmtk_usb_id_get(0x70010200).
-// As in Linux, a RST_DONE timeout is only logged; the result is the chip id read (fails on an error or id 0).
+// A RST_DONE timeout is only logged here and the result is the chip id read (fails on an error or id 0). Linux v6.18 did
+// the same, but Linux master (21b50c2484) returns the timeout after the id check, and its caller then resets the USB
+// device, which this loader cannot do. Failing here would also stop the redownload on a board where the bit never sets,
+// and nobody has measured whether one does, so the behaviour stays; the reset budget bounds the loop.
 bool WTLWirelessBt::subsysReset() {
     uint32_t v = 0;
     if (!uhwRead(kResetConnv3, &v))
@@ -503,7 +515,7 @@ bool WTLWirelessBt::subsysReset() {
         IOSleep(20);
     }
     if (!done)
-        fail("subsys reset: RST_DONE timeout");   // Linux: "Reset timeout", carries on
+        fail("subsys reset: RST_DONE timeout");   // Linux: "Reset timeout"; see above
     uint32_t id = 0;
     if (!regRead(kRegChipId, &id) || !id) {
         fail("subsys reset: no chip id afterwards");   // Linux: "Can't get device id, subsys reset fail."
@@ -679,12 +691,14 @@ bool WTLWirelessBt::setup() {
             int f = funcOn();
             if (f >= 0)
                 return true;
-            // FUNC_CTRL got no event after a pass that reused sections left over from the previous boot: the
-            // chip holds a mix of old and new firmware and never starts it (issue #1, B850 desktop, 0.2.2).
-            // Treat it like a half-loaded chip: reset the subsystem and download everything again.
-            if (stopping || f != -2 || !sectionsSkipped)
+            // FUNC_CTRL got no event after a full download. Linux resets a 7925 on that timeout whatever was sent
+            // (btmtk_usb_setup, commit b3078bb2ee). With sections left over from the previous boot the chip holds a
+            // mix of old and new firmware and never starts it (issue #1, B850 desktop, 0.2.2); after a fresh download
+            // it can enumerate after a warm restart and still ignore the first FUNC_CTRL. Either way: reset the
+            // subsystem and download everything again, inside the reset budget.
+            if (stopping || f != -2)
                 return false;
-            say("func ctrl silent after reusing %u loaded sections", sectionsSkipped);
+            say("func ctrl silent after %u sections sent, %u reused", sectionsSent, sectionsSkipped);
             d = DL_HALF;
         }
         if (stopping || (d != DL_NO_EVENT && d != DL_HALF))
@@ -736,10 +750,18 @@ int WTLWirelessBt::funcOn() {
     int n = wmt(WMT_FUNC_CTRL, 0, &on, 1, e, sizeof(e));
     if (n < 0)
         return n == -2 ? -2 : -1;
-    // struct btmtk_hci_wmt_evt_funcc: __be16 status after the 7-byte header; 0x404 = ON_DONE, 0x420 = ON_PROGRESS
-    uint32_t st = n >= 9 ? ((uint32_t)e[7] << 8 | e[8]) : 0xFFFF;
-    setProperty("MtkBtFuncCtrlStatus", st, 32);
-    say("bluetooth function on (flag %u status %04x)", e[6], st);
+    // struct btmtk_hci_wmt_evt_funcc: __be16 status after the 7-byte header; 0x404 = ON_DONE, 0x420 = ON_PROGRESS. A plain
+    // enable request is acked with the header alone (Linux btmtk_usb_hci_wmt_sync: the flag byte is the result), which is
+    // what this firmware does; the status word is published only when the event carries one. Recorded, not acted on.
+    setProperty("MtkBtFuncCtrlLen", (uint32_t)n, 32);
+    setProperty("MtkBtFuncCtrlFlag", (uint32_t)e[6], 32);
+    if (n >= 9) {
+        uint32_t st = (uint32_t)e[7] << 8 | e[8];
+        setProperty("MtkBtFuncCtrlStatus", st, 32);
+        say("bluetooth function on (flag %u status %04x)", e[6], st);
+    } else {
+        say("bluetooth function on (flag %u, %d bytes, no status word)", e[6], n);
+    }
     return 0;
 }
 
@@ -747,15 +769,16 @@ int WTLWirelessBt::funcOn() {
 // system power off / restart or in stop(), only when a 7925 was seen and nobody else (bluetoothd) has the
 // interface open; by the time IOPMrootDomain calls its priority clients for a halt, launchd has already ended
 // bluetoothd, so the interface is normally free. Best effort: every failure is logged and skipped.
-void WTLWirelessBt::funcOff(const char *why) {
+// Returns true when it gave up waiting for the worker's lock (stop() then does not wait a second time).
+bool WTLWirelessBt::funcOff(const char *why) {
     if (!lock || !intf || !chipSeen || offDone)
-        return;
+        return false;
     // stopping is already set, so a worker that is still loading gives up at its next transfer and lets go
     uint64_t deadline = nowMs() + kOffLockWaitMs;
     while (!IOLockTryLock(lock)) {
         if (nowMs() >= deadline) {
             fail("%s: worker still busy, func ctrl 0 skipped", why);
-            return;
+            return true;
         }
         IOSleep(10);
     }
@@ -771,13 +794,33 @@ void WTLWirelessBt::funcOff(const char *why) {
             fail("%s: func ctrl 0 failed", why);
             setProperty("MtkBtFuncOff", "failed");
         } else {
-            uint32_t st = n >= 9 ? ((uint32_t)e[7] << 8 | e[8]) : 0xFFFF;
-            say("%s: bluetooth function off (status %04x)", why, st);
+            if (n >= 9)
+                say("%s: bluetooth function off (flag %u status %04x)", why, e[6], (uint32_t)e[7] << 8 | e[8]);
+            else
+                say("%s: bluetooth function off (flag %u, %d bytes, no status word)", why, e[6], n);
             setProperty("MtkBtFuncOff", why);
             state("off");
         }
     }
     offPath = false;
+    IOLockUnlock(lock);
+    return false;
+}
+
+// stop() must not return while the worker still has the interface in a call. funcOff covers a worker that is loading a 7925;
+// this covers the rest (waiting in open, reading the chip id of another chip). stopping is set, so the worker leaves at its
+// next step: one open attempt (200 ms) or one control transfer (1 s). The lock is the worker's for its whole run.
+void WTLWirelessBt::waitForWorker() {
+    if (!lock)
+        return;
+    uint64_t deadline = nowMs() + kOffLockWaitMs;
+    while (!IOLockTryLock(lock)) {
+        if (nowMs() >= deadline) {
+            fail("stop: worker still busy after %u ms", kOffLockWaitMs);
+            return;
+        }
+        IOSleep(10);
+    }
     IOLockUnlock(lock);
 }
 
@@ -824,19 +867,39 @@ void WTLWirelessBt::worker(void *arg, wait_result_t) {
     me->release();
 }
 
+// The archived MtkBt.kext (class MtkBt) matches the same interface. Two loaders on one chip would each send FUNC_CTRL
+// at shutdown and each count its own resets, so this one leaves when the old class is registered. It cannot stop an
+// MtkBt.kext that loads later; the README tells people to take that entry out.
+static bool olderLoaderPresent() {
+    const OSSymbol *name = OSSymbol::withCString("MtkBt");
+    bool yes = name && OSMetaClass::getMetaClassWithName(name) != nullptr;
+    if (name)
+        name->release();
+    return yes;
+}
+
 bool WTLWirelessBt::start(IOService *provider) {
+    if (olderLoaderPresent()) {
+        provider->setProperty("MtkBtConflict", "MtkBt.kext is loaded too and keeps the chip: take MtkBt.kext out of the "
+                                               "OpenCore config to use WTLWireless");
+        IOLog("WTLWirelessBt: MtkBt.kext is loaded too, leaving the chip to it (remove the old kext from the config)\n");
+        return false;
+    }
     if (!IOService::start(provider))
         return false;
-    intf = OSDynamicCast(IOUSBHostInterface, provider);
-    if (!intf)
+    IOUSBHostInterface *pi = OSDynamicCast(IOUSBHostInterface, provider);
+    if (!pi)
         return false;
-    const StandardUSB::InterfaceDescriptor *id = intf->getInterfaceDescriptor();
+    const StandardUSB::InterfaceDescriptor *id = pi->getInterfaceDescriptor();
     if (!id || id->bInterfaceNumber != 0)
         return false;
+    pi->retain();   // the worker keeps using it until it has seen stopping, possibly after stop() and detach
+    intf = pi;
     cmd = static_cast<uint8_t *>(IOMallocZero(kCmdBufSize));
     ev = static_cast<uint8_t *>(IOMallocZero(kEvBufSize));
     lock = IOLockAlloc();
-    if (!cmd || !ev || !lock)
+    logLock = IOLockAlloc();
+    if (!cmd || !ev || !lock || !logLock)
         return false;
     setProperty("MtkBtVersion", "0.15.5");
     setProperty("MtkBtFirmware", mtk_bt_fw_name);
@@ -876,18 +939,22 @@ void WTLWirelessBt::stop(IOService *provider) {
     }
     // kextunload with the device still there: turn the function off like btmtk_usb_shutdown. When the provider is
     // going away (unplug, re-enumeration) it is inactive and funcOff skips.
-    funcOff("stop");
+    if (!funcOff("stop"))   // when funcOff already waited the full time for the worker, do not wait again
+        waitForWorker();
     IOService::stop(provider);
 }
 
 void WTLWirelessBt::free() {
     OSSafeReleaseNULL(intrBuf);
+    OSSafeReleaseNULL(intf);
     if (cmd)
         IOFree(cmd, kCmdBufSize);
     if (ev)
         IOFree(ev, kEvBufSize);
     if (lock)
         IOLockFree(lock);
+    if (logLock)
+        IOLockFree(logLock);
     IOService::free();
 }
 

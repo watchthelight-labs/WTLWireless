@@ -31,3 +31,5 @@ jobs:
         run: bash tests/tools/run.sh
       - name: Report redaction
         run: bash tests/report/run.sh
+      - name: Bluetooth loader
+        run: bash tests/bt/run.sh
