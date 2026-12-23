@@ -16,6 +16,7 @@
 // element (mtk_rsn_parse in MtkSupp.c). The connection manager in MtkJoin.cpp picks from that cache.
 
 #include "WTLWireless.hpp"
+#include <kern/clock.h>
 
 namespace {
 constexpr uint32_t MCU_UNI_TXD_LEN = 48;   // struct mt76_connac2_mcu_uni_txd
@@ -33,6 +34,7 @@ inline uint32_t dmaDcr0(int b) { return b ? 0x820f7000 : 0x820e7000; }
 inline uint32_t wtbloffRscr(int b) { return (b ? 0x820f9000 : 0x820e9000) + 0x008; }
 constexpr uint32_t CHAN_NO_IR = 1u << 1, CHAN_RADAR = 1u << 3;   // cfg80211 ieee80211_channel_flags
 constexpr uint32_t SCAN_SETTLE_TICKS = 500, SCAN_TIMEOUT_TICKS = 20000, BSS_AGE_TICKS = 60000;
+constexpr uint32_t SCAN_RECOVER_OK_TICKS = 1000, SCAN_RECOVER_FAIL_TICKS = 5000;
 constexpr int UNICMD_DEAD_AFTER = 3;           // consecutive command timeouts before the firmware counts as dead
 
 inline uint32_t le32(const uint8_t *p) { return (uint32_t)p[3] << 24 | (uint32_t)p[2] << 16 | (uint32_t)p[1] << 8 | p[0]; }
@@ -146,12 +148,112 @@ int WTLWireless::uniCmd(uint8_t cid, const void *payload, uint32_t plen, bool qu
     return -12;
 }
 
-// Count an MCU event by id and keep hex of the first few (diagnostics)
+// Explicit firmware capability gating for scan completion handling:
+//   - Production init for MT7925/MT7927 strictly locks ScanModeSequenced (MTK_FW_CAP_SCAN_SEQ): requires
+//     len >= 48 with non-zero p[44] == activeScanToken and NEVER auto-downgrades per packet on 44 B events.
+//     Unsequenced mode is NOT enabled on MT7925/MT7927 production init (setFwScanCaps() has no callers in
+//     production src/ and is reserved for explicit capability gating and host harness verification).
+//   - ScanModeUnsequenced (only when explicitly gated via setFwScanCaps(0)): accepts only len == 44 headers.
+//     Because bare 44 B EVENT_SCAN_DONE carries no sequence token or cancel-complete barrier, once a scan is
+//     unresolved, ONLY a true hardware/event-channel reset (WFSYS reset + firmware reload in reload()/hwInit()
+//     or quiesce() after wfsysReset()) may clear prevScanUnresolved. Quiet timers and 44 B packets seen during
+//     ScanCancelling NEVER clear prevScanUnresolved.
+//   - 45 <= len <= 47 is undefined/malformed and strictly rejected in ALL modes (scanBadLen++).
+void WTLWireless::setFwScanCaps(uint32_t caps) {
+    fwCaps = caps;
+    fwCapsExplicit = true;
+    updateScanMode();
+}
+
+void WTLWireless::updateScanMode() {
+    scanMode = (fwCaps & MTK_FW_CAP_SCAN_SEQ) ? ScanModeSequenced : ScanModeUnsequenced;
+    setProperty("MtkW4ScanMode", scanMode == ScanModeSequenced ? "sequenced" : "unsequenced");
+    setNum("MtkW4FwScanCaps", fwCaps);
+}
+
+void WTLWireless::handleScanDoneEvent(const uint8_t *p, uint32_t len) {
+    if (len >= 45 && len <= 47) {
+        scanBadLen++;
+        return;
+    }
+    uint16_t capLen = len > 0xffff ? 0xffff : (uint16_t)len;
+
+    if (scanMode == ScanModeSequenced) {
+        if (len < 48) {
+            if (scanPhase == ScanIdle || scanPhase == ScanCancelling) scanIgnoredIdle++;
+            scanUnverifiedDrop++;
+            return;
+        }
+        uint8_t tok = p[44];
+        if (scanPhase == ScanIdle || scanPhase == ScanCancelling) {
+            scanIgnoredIdle++;
+            if (prevScanUnresolved && tok != 0 && tok == lastTimedOutToken) {
+                prevScanUnresolved = false;
+                lastTimedOutToken = 0;
+                scanRecoveries++;
+            } else if (tok == 0 || (prevScanUnresolved && tok != lastTimedOutToken)) {
+                scanStaleSeq++;
+            }
+            return;
+        }
+        if (tok == 0 || tok != activeScanToken) {
+            scanStaleSeq++;
+            return;
+        }
+        if (scanPhase == ScanStarting) {
+            if (!scanDoneBuffered) {
+                scanDoneBuffered = true;
+                scanBufferedToken = tok;
+                scanBufferedLen = capLen;
+            }
+        } else if (!scanDone) {
+            scanDone = true;
+            if (prevScanUnresolved) scanRecoveries++;
+            prevScanUnresolved = false;
+            lastTimedOutToken = 0;
+            finishScanPair(tok, capLen, 1);
+        }
+        return;
+    }
+
+    // ScanModeUnsequenced (legacy 44 B header only; not enabled on MT7925/MT7927 production init)
+    if (len != 44) {
+        scanBadLen++;
+        return;
+    }
+    if (scanPhase == ScanIdle || scanPhase == ScanCancelling) {
+        // Bare 44 B EVENT_SCAN_DONE carries no sequence token or cancel-complete barrier proving it is not
+        // a stale or duplicate completion. Ignore it and NEVER decrement unseqDebt or clear
+        // prevScanUnresolved during ScanIdle or ScanCancelling.
+        scanIgnoredIdle++;
+        return;
+    }
+    if (prevScanUnresolved) {
+        // Boundary unconfirmed: ANY 44 B completion (single or duplicate) is ambiguous and MUST NOT
+        // mark scanDone, advance scanFinishedAt, or mark scanEverDone.
+        scanUnverifiedDrop++;
+        scanUnconfirmedDone++;
+        unseqAmbiguousSeen = true;
+        return;
+    }
+    if (scanPhase == ScanStarting) {
+        if (!scanDoneBuffered) {
+            scanDoneBuffered = true;
+            scanBufferedToken = 0;
+            scanBufferedLen = capLen;
+        }
+    } else if (!scanDone) {
+        scanDone = true;
+        finishScanPair(0, capLen, 1);
+    }
+}
+
+// Count an MCU event by id and keep hex of the first few (diagnostics).
 void WTLWireless::noteEvent(const uint8_t *p, uint32_t len) {
     rxEvents++;
     if (len < 44) { evShort++; return; }
     evCount[p[36]]++;
-    if (p[36] == EVENT_SCAN_DONE) scanDone = true;
+    if (p[36] == EVENT_SCAN_DONE) handleScanDoneEvent(p, len);
     if (p[36] == 0x27 && len >= 55) {         // MCU_UNI_EVENT_ROC grant: TLV at 48 {tag, len, bss_idx, tokenid, status}
         rocTok = p[53];
         rocStatus = p[54];
@@ -451,6 +553,42 @@ void WTLWireless::bssAge() {
     }
 }
 
+void WTLWireless::openScanPair(uint8_t reqTok, int8_t ackRc) {
+    uint8_t slot = (uint8_t)(scanPairCount % MTK_SCAN_PAIR_RING);
+    scanPairCount++;
+    scanPairs[slot] = { reqTok, ackRc, 0, (uint8_t)(ackRc == 0 ? 0 : 4), 0, 0, (uint8_t)scanMode };
+    activeScanPairSlot = ackRc == 0 ? (int8_t)slot : -1;
+}
+
+void WTLWireless::finishScanPair(uint8_t evTok, uint16_t evLen, uint8_t outcome, int8_t cancelRc) {
+    if (activeScanPairSlot < 0 || activeScanPairSlot >= MTK_SCAN_PAIR_RING) return;
+    ScanPairLog &e = scanPairs[activeScanPairSlot];
+    e.evTok = evTok;
+    e.evLen = evLen;
+    e.outcome = outcome;
+    e.cancelRc = cancelRc;
+    activeScanPairSlot = -1;
+}
+
+void WTLWireless::publishScanPairs() {
+    static const char *const kOutName[] = { "run", "ok", "early", "timeout", "reqfail", "abort", "unconf" };
+    char buf[512];
+    size_t k = 0;
+    buf[0] = 0;
+    uint32_t n = scanPairCount < MTK_SCAN_PAIR_RING ? scanPairCount : (uint32_t)MTK_SCAN_PAIR_RING;
+    uint32_t first = scanPairCount - n;
+    for (uint32_t i = 0; i < n && k + 64 < sizeof(buf); i++) {
+        uint32_t seqNum = first + i + 1;
+        const ScanPairLog &e = scanPairs[(first + i) % MTK_SCAN_PAIR_RING];
+        const char *on = e.outcome < 7 ? kOutName[e.outcome] : "?";
+        int nw = snprintf(buf + k, sizeof(buf) - k, "%s#%u(%s) req=0x%02x ack=%d ev=0x%02x/%u crc=%d %s",
+                          i ? "; " : "", seqNum, e.mode == ScanModeSequenced ? "S" : "U",
+                          e.reqTok, (int)e.ackRc, e.evTok, (unsigned)e.evLen, (int)e.cancelRc, on);
+        if (nw > 0) k += (size_t)nw;
+    }
+    setProperty("MtkW4ScanPairs", buf[0] ? buf : "(none)");
+}
+
 // MtkScan property: ssid/channel/rssi/security per network (no BSSIDs, so ioreg dumps need no redaction)
 void WTLWireless::publishScan() {
     static const char *secName[] = {"open", "wep", "wpa", "wpa2"};
@@ -468,6 +606,7 @@ void WTLWireless::publishScan() {
     }
     setProperty("MtkScan", list[0] ? list : "(no networks)");
     setNum("MtkW1Bss", (uint32_t)nBss);
+    publishScanPairs();
 }
 
 // The station interface (mt76_connac_mcu_uni_add_dev, NL80211_IFTYPE_STATION): DEV_INFO with our own MAC, then the
@@ -579,6 +718,15 @@ int WTLWireless::hwInit(bool keepMac) {
     setNum("MtkW4RxFilter", (uint32_t)uniCmd(UNI_BAND_CONFIG, flt, sizeof(flt), false, nullptr, 0, nullptr));
     setNum("MtkW4RfcrAfterFilter", rr(rmacBase(0)));
     if (fwDead) { step("W4 fail: firmware stopped answering during hardware init"); return -1; }
+    if (!fwCapsExplicit) {
+        // Production MT7925/MT7927 init & reload strictly lock ScanModeSequenced (MTK_FW_CAP_SCAN_SEQ).
+        // Unsequenced mode is NOT enabled on MT7925/MT7927 production init; zero auto-downgrade on 44 B events.
+        fwCaps = (chip && (chip->id == 0x7925 || chip->id == 0x7927)) ? MTK_FW_CAP_SCAN_SEQ : 0;
+    }
+    updateScanMode();
+    // hwInit() only runs after hwStart() (WFSYS reset + WFDMA ring reset + full firmware reload), which is a
+    // true hardware/event-channel reset boundary.
+    scanAbort(true);
     step("W4 pass: station ready (MAC, domain, power), scanning from the tick");
     return 0;
 }
@@ -609,6 +757,7 @@ int WTLWireless::domainStage() {
 // One firmware scan of every channel in the domain (mt7925_mcu_hw_scan): wildcard SSID, active where allowed.
 // Results arrive as beacons / probe responses on the data ring (bssNote), the end as event SCAN_DONE.
 int WTLWireless::scanStart() {
+    if (fwDead || quiesced || scanPhase != ScanIdle) return -2;
     static uint8_t sc[4 + 20 + 368 + 16 + 136 + 12];
     bzero(sc, sizeof(sc));
     uint8_t ch[48];
@@ -616,7 +765,8 @@ int WTLWireless::scanStart() {
     uint8_t *w = sc;
     scanSeq = (uint8_t)((scanSeq % 0x7f) + 1);
     bssGen++;
-    w[0] = (uint8_t)(((bandIdx() & 1) << 7) | scanSeq);   // seq_num | band_idx << 7 (0xff truncates to 1)
+    activeScanToken = (uint8_t)(((bandIdx() & 1) << 7) | scanSeq);   // seq_num | band_idx << 7 (0xff truncates to 1)
+    w[0] = activeScanToken;
     w += 4;
     put16(w, 1); put16(w + 2, 20);                // UNI_SCAN_REQ
     w[4] = 1;                                     // active (the firmware stays passive on NO_IR channels)
@@ -638,41 +788,256 @@ int WTLWireless::scanStart() {
     w += 136;
     put16(w, 14); put16(w + 2, 12);               // UNI_SCAN_MISC
     scanDone = false;
+    scanDoneBuffered = false;
+    scanBufferedToken = 0;
+    scanBufferedLen = 0;
+    unseqAmbiguousSeen = false;
+    scanRoundUnconfirmed = (scanMode == ScanModeUnsequenced && prevScanUnresolved);
+    if (scanRoundUnconfirmed) {
+        if (!unseqRecoveryStartAt) unseqRecoveryStartAt = ticks;
+        if (unseqRecoveryRetries < 255) unseqRecoveryRetries++;
+    }
     scanDoneAt = 0;
     scanStartedAt = ticks;
     cmLastScanAt = ticks;
+    scanRunning = false;
+    scanPhase = ScanStarting;
     int rc = uniCmd(UNI_SCAN_REQ, sc, sizeof(sc), false, nullptr, 0, nullptr);
     setNum("MtkW4ScanReq", (uint32_t)rc);
     if (rc) {
+        if (scanDoneBuffered) scanEarlyDiscarded++;
+        scanDone = false;
+        scanDoneBuffered = false;
+        unseqAmbiguousSeen = false;
+        scanRoundUnconfirmed = false;
+        scanPhase = ScanIdle;
+        scanRunning = false;
+        if (scanMode == ScanModeUnsequenced && rc == -12) {
+            prevScanUnresolved = true;
+            if (unseqDebt < 255) unseqDebt++;
+            if (!unseqRecoveryStartAt) unseqRecoveryStartAt = ticks;
+            scanRetryAt = ticks + SCAN_RECOVER_FAIL_TICKS;
+        }
+        openScanPair(activeScanToken, (int8_t)rc);
+        publishScanPairs();
         scanFails++;
         if (userScanPending) { userScanPending = false; userScanDoneAt = ticks; }   // the fallback must not wait forever
+        if (feScanDone && fe.ctx) feScanDone(fe.ctx, -1, (uint32_t)nBss);
         return rc;
     }
+    scanPhase = ScanRunning;
     scanRunning = true;
     scans++;
+    openScanPair(activeScanToken, 0);
+    if (scanDoneBuffered) {
+        scanDoneBuffered = false;
+        scanDone = true;
+        scanEarlyConsumed++;
+        if (scanMode == ScanModeSequenced && prevScanUnresolved) {
+            scanRecoveries++;
+            prevScanUnresolved = false;
+            lastTimedOutToken = 0;
+        }
+        finishScanPair(scanBufferedToken, scanBufferedLen, 2);
+    }
     return 0;
 }
 
-// Tick: finish a running scan half a second after SCAN_DONE (or at the 20 s limit), start a wanted one when
-// the radio is free (idle, or associated: the firmware scans around the association)
-void WTLWireless::scanService() {
-    if (scanRunning) {
-        if (scanDone && !scanDoneAt) scanDoneAt = ticks;
-        bool finish = (scanDoneAt && ticks - scanDoneAt >= SCAN_SETTLE_TICKS) || ticks - scanStartedAt >= SCAN_TIMEOUT_TICKS;
-        if (!finish) return;
-        scanRunning = false;
-        scanFinishedAt = ticks;
-        scanEverDone = true;
-        if (!firstScanDoneAt) firstScanDoneAt = ticks;
-        if (!scanDoneAt) scanFails++;
-        setNum("MtkW4ScanDone", scanDoneAt ? scanDoneAt - scanStartedAt : 0xffffffff);
-        publishScan();
-        if (userScanPending) { userScanPending = false; userScanDoneAt = ticks; }
-        if (feScanDone && fe.ctx) feScanDone(fe.ctx, scanDoneAt ? 0 : -1, (uint32_t)nBss);
-        cmKick = true;
+int WTLWireless::scanCancel() {
+    uint8_t sc[12] = {};
+    sc[0] = activeScanToken ? activeScanToken : (uint8_t)(((bandIdx() & 1) << 7) | scanSeq);
+    put16(sc + 4, 2);                             // UNI_SCAN_CANCEL
+    put16(sc + 6, 8);
+    uint64_t t0 = 0, t1 = 0, ns = 0;
+    clock_get_uptime(&t0);
+    int rc = uniCmd(UNI_SCAN_REQ, sc, sizeof(sc), false, nullptr, 0, nullptr);
+    clock_get_uptime(&t1);
+    absolutetime_to_nanoseconds(t1 >= t0 ? t1 - t0 : 0, &ns);
+    scanCancelLastMs = (uint32_t)(ns / 1000000ULL);
+    scanCancelLastRc = rc;
+    setNum("MtkW4ScanCancelMs", scanCancelLastMs);
+    setNum("MtkW4ScanCancelRc", (uint32_t)rc);
+    return rc;
+}
+
+void WTLWireless::drainMcuEventsInCancelling() {
+    if (fwDead || quiesced || !rxMcu.desc.va) return;
+    pollRx();
+    uint32_t len = 0;
+    const uint8_t *p;
+    for (int i = 0; i < 64 && (p = rxPoll(rxMcu, &len)); i++) {
+        dispatchRx(p, len);
+        rxRelease(rxMcu);
+    }
+}
+
+// Best-effort UNI_SCAN_CANCEL + MCU RX drain.
+// In ScanModeSequenced, a matching 48 B EVENT_SCAN_DONE (p[44] == lastTimedOutToken) drained during
+// ScanCancelling retires prevScanUnresolved via handleScanDoneEvent().
+// In ScanModeUnsequenced, bare 44 B events carry NO field proving cancel-completion vs a stale/duplicate
+// event, so scanResyncCancel() NEVER decrements unseqDebt or clears prevScanUnresolved; only a true
+// hardware/event-channel reset (reload()/hwInit() or quiesce() after wfsysReset()) does.
+int WTLWireless::scanResyncCancel() {
+    bool canCancel = !fwDead && !quiesced;
+    int crc = -2;
+    scanDone = false;
+    scanDoneBuffered = false;
+    if (canCancel) {
+        scanPhase = ScanCancelling;
+        scanResyncAttempts++;
+        crc = scanCancel();
+        if (crc == 0) drainMcuEventsInCancelling();
+    }
+    scanPhase = ScanIdle;
+    return crc;
+}
+
+// Bound unconfirmed recovery retries and total recovery wait in Unsequenced Mode:
+//   - Disconnected: after kMaxUnseqRecoveryRetries or kMaxUnseqRecoveryWaitMs (while actively retrying),
+//     perform a bounded protocol-guaranteed channel re-init via WFSYS reset + firmware reload.
+//   - Connected (joinState != 0 || linkUp): NEVER tear down the active link! Apply a bounded cooldown
+//     so background retries never storm the link and scans never permanently deadlock.
+void WTLWireless::handleUnseqRecoveryBound(int crc) {
+    uint32_t waitTicks = (crc == 0) ? SCAN_RECOVER_OK_TICKS : SCAN_RECOVER_FAIL_TICKS;
+    scanRetryAt = ticks + waitTicks;
+    bool retryCapHit = (unseqRecoveryRetries >= kMaxUnseqRecoveryRetries);
+    bool waitCapHit = (unseqRecoveryRetries > 0 && unseqRecoveryStartAt != 0 &&
+                       (uint32_t)(ticks - unseqRecoveryStartAt) >= kMaxUnseqRecoveryWaitMs);
+    if (!retryCapHit && !waitCapHit) return;
+    if (joinState == 0 && !linkUp && !fwDead && !quiesced && unseqReloads < kMaxUnseqReloads) {
+        bool keepRejoin = wantActive || autoOpen;
+        uint8_t nextReloads = (uint8_t)(unseqReloads + 1);
+        scanResyncReloads++;
+        int rrc = reload("unseq scan resync");
+        unseqReloads = nextReloads;
+        if (rrc == 0) {
+            if (!keepRejoin) rejoinPending = false;
+            scanResyncSuccesses++;
+            scanRecoveries++;
+        }
         return;
     }
-    if (scanWanted && !fwDead && (joinState == 0 || joinState == 5)) {
+    unseqRecoveryRetries = 0;
+    unseqRecoveryStartAt = ticks;
+    scanRetryAt = ticks + kUnseqCooldownTicks;
+    scanResyncDeferred++;
+}
+
+// Unified scan abort / reset across firmware reload (MtkNet.cpp/hwInit) and quiesce (MtkFw.cpp).
+// ONLY true hardware/event-channel resets (syncPoint == true, after WFSYS reset / firmware reload) clear
+// prevScanUnresolved and unseqDebt. Non-reset aborts (syncPoint == false) abort any active scan phase/buffered
+// flag WITHOUT clearing prevScanUnresolved or unseqDebt.
+void WTLWireless::scanAbort(bool syncPoint) {
+    bool wasActive = (scanPhase != ScanIdle);
+    bool needCancel = (scanPhase == ScanStarting || scanPhase == ScanRunning) && !fwDead && !quiesced;
+    scanWanted = false;
+    userScanPending = false;
+    scanRunning = false;
+    scanDone = false;
+    scanDoneBuffered = false;
+    scanDoneAt = 0;
+    scanRoundUnconfirmed = false;
+    unseqAmbiguousSeen = false;
+    if (!syncPoint && wasActive && scanMode == ScanModeSequenced) {
+        prevScanUnresolved = true;
+        lastTimedOutToken = activeScanToken;
+    }
+    int crc = -2;
+    if (needCancel) {
+        scanPhase = ScanCancelling;
+        crc = scanCancel();
+        if (crc == 0) drainMcuEventsInCancelling();
+    }
+    if (wasActive) finishScanPair(0, 0, 5, (int8_t)crc);
+    scanPhase = ScanIdle;
+    if (syncPoint) {
+        prevScanUnresolved = false;
+        unseqDebt = 0;
+        unseqRecoveryRetries = 0;
+        unseqRecoveryStartAt = 0;
+        unseqReloads = 0;
+        scanRetryAt = 0;
+        lastTimedOutToken = 0;
+    } else if (wasActive && scanMode == ScanModeUnsequenced) {
+        if (unseqDebt < 255) unseqDebt++;
+        prevScanUnresolved = true;
+        if (!unseqRecoveryStartAt) unseqRecoveryStartAt = ticks;
+        uint32_t waitTicks = (needCancel && crc == 0) ? SCAN_RECOVER_OK_TICKS : SCAN_RECOVER_FAIL_TICKS;
+        scanRetryAt = ticks + waitTicks;
+    }
+    if (wasActive && feScanDone && fe.ctx) feScanDone(fe.ctx, -1, 0);
+}
+
+// Tick: finish a running scan half a second after SCAN_DONE (or cancel + resync on unconfirmed 44 B / 20 s timeout),
+// and start a wanted scan once idle and any recovery pacing interval has elapsed (without ever clearing unresolved
+// debt on a quiet timer or unsequenced cancel drain).
+void WTLWireless::scanService() {
+    if (scanPhase == ScanRunning) {
+        if (scanMode == ScanModeUnsequenced && (unseqAmbiguousSeen || (scanDone && prevScanUnresolved))) {
+            scanRunning = false;
+            scanDone = false;
+            scanDoneBuffered = false;
+            scanDoneAt = 0;
+            unseqAmbiguousSeen = false;
+            scanRoundUnconfirmed = false;
+            int crc = scanResyncCancel();
+            finishScanPair(0, 44, 6, (int8_t)crc);
+            setNum("MtkW4ScanDone", 0xfffffffe);
+            publishScan();
+            if (userScanPending) { userScanPending = false; userScanDoneAt = ticks; }
+            if (feScanDone && fe.ctx) feScanDone(fe.ctx, -2, (uint32_t)nBss);
+            cmKick = true;
+            if (prevScanUnresolved) handleUnseqRecoveryBound(crc);
+            return;
+        }
+        if (scanDone && !scanDoneAt) scanDoneAt = ticks;
+        bool settled = scanDoneAt && (uint32_t)(ticks - scanDoneAt) >= SCAN_SETTLE_TICKS;
+        bool timedOut = !settled && (uint32_t)(ticks - scanStartedAt) >= SCAN_TIMEOUT_TICKS;
+        if (!settled && !timedOut) return;
+        scanRunning = false;
+        unseqAmbiguousSeen = false;
+        scanRoundUnconfirmed = false;
+        if (!timedOut) {
+            scanPhase = ScanIdle;
+            scanDone = false;
+            scanDoneBuffered = false;
+            scanFinishedAt = ticks;
+            scanEverDone = true;
+            unseqReloads = 0;
+            unseqRecoveryRetries = 0;
+            unseqRecoveryStartAt = 0;
+            scanRetryAt = 0;
+            if (!firstScanDoneAt) firstScanDoneAt = ticks;
+            setNum("MtkW4ScanDone", scanDoneAt - scanStartedAt);
+            publishScan();
+            if (userScanPending) { userScanPending = false; userScanDoneAt = ticks; }
+            if (feScanDone && fe.ctx) feScanDone(fe.ctx, 0, (uint32_t)nBss);
+            cmKick = true;
+            return;
+        }
+        scanFails++;
+        prevScanUnresolved = true;
+        lastTimedOutToken = activeScanToken;
+        if (scanMode == ScanModeUnsequenced) {
+            if (unseqDebt < 255) unseqDebt++;
+            if (!unseqRecoveryStartAt) unseqRecoveryStartAt = ticks;
+        }
+        int crc = scanResyncCancel();
+        finishScanPair(0, 0, 3, (int8_t)crc);
+        setNum("MtkW4ScanDone", 0xffffffff);
+        publishScan();
+        if (userScanPending) { userScanPending = false; userScanDoneAt = ticks; }
+        if (feScanDone && fe.ctx) feScanDone(fe.ctx, -1, (uint32_t)nBss);
+        cmKick = true;
+        if (scanMode == ScanModeUnsequenced && prevScanUnresolved) handleUnseqRecoveryBound(crc);
+        return;
+    }
+    if (scanPhase != ScanIdle) return;
+    if (scanMode == ScanModeUnsequenced && prevScanUnresolved && scanRetryAt != 0) {
+        if ((int32_t)(ticks - scanRetryAt) < 0) return;
+        scanRetryAt = 0;
+    }
+    if (scanWanted && !fwDead && !quiesced && (joinState == 0 || joinState == 5)) {
         scanWanted = false;
         scanStart();
     }

@@ -36,6 +36,11 @@ echo "hwtrace: ok, two runs identical, UBSan clean"
 echo "hwtrace: $n events: W $w, R $r, MCU $m, FWDL $f, unexpected $u"
 echo "hwtrace: functions run $(wc -l < "$OUT/functions-run-public.txt" | tr -d ' ') of $(wc -l < "$OUT/functions-all.txt" | tr -d ' ') (lists in $OUT)"
 [ "$u" = 0 ] || { echo "hwtrace: the trace holds UNEXPECTED or CRASH lines" >&2; exit 1; }
+if ! awk '/^RESULT / { ok = ($3 == 1 && $7 >= 1 && $11 >= 1) } END { exit(ok ? 0 : 1) }' "$OUT/trace.txt"; then
+  echo "hwtrace: normal trace did not complete scan + association (want up=1, joins>=1, links>=1):" >&2
+  grep '^RESULT ' "$OUT/trace.txt" >&2 || true
+  exit 1
+fi
 
 # ops v6 (chip facts, channels with a band) must agree with the older calls
 "$B/hwtrace" "$OUT/trace.ops6.txt" --ops6
@@ -43,6 +48,23 @@ if grep -q '^UNEXPECTED' "$OUT/trace.ops6.txt" || [ "$(grep -c '^OPS6 ' "$OUT/tr
   echo "hwtrace: ops v6 check failed" >&2; grep '^UNEXPECTED\|^OPS6' "$OUT/trace.ops6.txt" >&2; exit 1
 fi
 grep '^OPS6 ' "$OUT/trace.ops6.txt" | sed 's/^/hwtrace: /'
+
+# 4-state scan machine edges: EARLY (+ uniCmd fail), sequenced vs unsequenced mode gating, malformed 45..47B
+# rejection, IDLE/cancelling, 127->1 wrap + cross-band, unsequenced stale-44 / cancel-drain / non-reset abort
+# isolation, duplicate late 44B + consecutive timeouts, true-reset recovery (bounded reload / fw_reload),
+# and active link preservation
+"$B/hwtrace" "$OUT/trace.scan-edges.txt" --scan-edges --props
+if grep -q '^UNEXPECTED\|^CRASH' "$OUT/trace.scan-edges.txt" || ! grep -q '^SCAN_EDGES ok ' "$OUT/trace.scan-edges.txt" \
+   || [ "$(grep -c '^SCAN_EDGES ' "$OUT/trace.scan-edges.txt")" != 15 ] \
+   || ! grep -q '^SCAN_EDGES audit_stale44_cancel_ok ok running=1 unresolved=1 advanced=0 status=-2$' "$OUT/trace.scan-edges.txt" \
+   || ! grep -q '^SCAN_EDGES audit_stale44_cancel_fail ok running=1 unresolved=1 advanced=0 status=-2$' "$OUT/trace.scan-edges.txt" \
+   || ! grep -q '^SCAN_EDGES audit_cancel_drain_dup_44b ok running=1 unresolved=1 debt=1 advanced=0 status=-2$' "$OUT/trace.scan-edges.txt" \
+   || ! grep -q '^SCAN_EDGES audit_nonreset_abort_late_44b ok running=1 unresolved=1 debt=2 advanced=0 status=-2$' "$OUT/trace.scan-edges.txt"; then
+  echo "hwtrace: scan-edges check failed" >&2
+  grep '^UNEXPECTED\|^CRASH\|^SCAN_EDGES' "$OUT/trace.scan-edges.txt" >&2 || true
+  exit 1
+fi
+grep '^SCAN_EDGES ' "$OUT/trace.scan-edges.txt" | sed 's/^/hwtrace: /'
 
 # a card without a chip table row (an ID no row lists) must not be touched at all.
 # 0x7000 is in no MediaTek mt76 PCI ID table (checked against Linux v6.18 and master), so a future row for a real
@@ -81,6 +103,8 @@ if grep -q '^RING rx [0-3] ' "$OUT/trace.7927.txt" || [ "$(grep -c '^RING rx ' "
 fi
 grep -q '^PROP MtkFwPatchSha256 7a5aacf68ed8526c1d94ba962f84046496b3909562decf8bb690cfbd8de5b65e$' "$OUT/trace.7927.txt" || { echo "hwtrace: MT7927: wrong patch firmware" >&2; exit 1; }
 grep -q '^PROP MtkW4Dbdc 0$' "$OUT/trace.7927.txt" || { echo "hwtrace: MT7927: DBDC command missing" >&2; exit 1; }
+grep -q '^PROP MtkW4ScanMode sequenced$' "$OUT/trace.7927.txt" || { echo "hwtrace: MT7927: production scan mode is not sequenced" >&2; exit 1; }
+grep -q '^PROP MtkW4FwScanCaps 1$' "$OUT/trace.7927.txt" || { echo "hwtrace: MT7927: production fw scan caps != 1" >&2; exit 1; }
 grep -q '^MCU uni cid 0x28 ' "$OUT/trace.7927.txt" || grep -q '^MCU uni cid 40 ' "$OUT/trace.7927.txt" || { echo "hwtrace: MT7927: no UNI command 0x28" >&2; exit 1; }
 echo "hwtrace: MT7927 opt-in run: join and reload ok, golden sequence, ASPM off, rings 6/4/7, MT6639 firmware, DBDC"
 # the other CHIPID words boards report are taken, an unknown one is not

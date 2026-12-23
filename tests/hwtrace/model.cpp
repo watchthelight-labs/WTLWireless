@@ -43,6 +43,24 @@ const Ap kAps[] = {
     { "WTL-WPA2", 11, { 0x02, 0x00, 0x5e, 0x00, 0x00, 0x03 }, 2 },
 };
 const uint8_t kStaMac[6] = { 0x02, 0x00, 0x5e, 0x10, 0x00, 0x01 };   // the "card's" address in the NIC capability reply
+int g_scanMode = 0;        // 0=normal 48B(pl[0]), 1=early 48B, 2=early+drop ACK, 3=no SCAN_DONE, 4=pure 44B, 5=early 44B
+int g_cancelMode = 0;      // 0=normal ACK, 1=drop cancel ACK, 2=drain 44B before ACK, 3=drain 48B(pl[0]) before ACK, 4=drain 2x44B before ACK, 5=malformed 46B before ACK
+}
+
+void hw_model_set_scan_mode(int scanMode, int cancelMode) {
+    g_scanMode = scanMode;
+    g_cancelMode = cancelMode;
+}
+
+bool hw_model_inject_scan_done(uint32_t exactLen, uint8_t token) {
+    if (!g_model || exactLen < 4) return false;
+    std::vector<uint8_t> pkt(exactLen, 0);
+    p32(pkt.data(), (7u << 27) | exactLen);
+    if (exactLen > 36) pkt[36] = 0x0e;
+    if (exactLen > 37) pkt[37] = 0;
+    if (exactLen > 44) pkt[44] = token;
+    hw_trace("RXMCU eid 0x0e seq 0 len %zu fnv %08x", pkt.size(), fnv(pkt.data(), pkt.size()));
+    return g_model->rxInject((int)rxqMcu(), pkt.data(), (uint32_t)pkt.size());
 }
 
 uint64_t Mt7925Model::key(uint32_t off) const { return off; }
@@ -234,6 +252,44 @@ void Mt7925Model::mcuTx(const uint8_t *m, uint32_t len) {
     } else if (cid == 0x2d && tag == 1 && !(opt & 4)) {   // EFUSE_CTRL read: 32 data bytes at 44 + 48 (GUESS: all zero, HW_TYPE encap 0)
         body.assign(48 + 32, 0);
         mcuReply(0x01, seq, body, 44);
+    } else if (cid == 0x16 && tag == 1 && plen >= 1 && g_scanMode != 0) {
+        if (g_scanMode == 1) {                             // EARLY 48B: beacons + sequenced SCAN_DONE before command ACK
+            scanBeacons();
+            mcuReply(0x0e, 0, std::vector<uint8_t>{ pl[0] }, 44);
+            mcuReply(0x01, seq, body, 44);
+        } else if (g_scanMode == 2) {                      // EARLY 48B + command ACK dropped (uniCmd fails with -12)
+            scanBeacons();
+            mcuReply(0x0e, 0, std::vector<uint8_t>{ pl[0] }, 44);
+        } else if (g_scanMode == 3) {                      // ACK + beacons, but no SCAN_DONE (20 s scan timeout)
+            mcuReply(0x01, seq, body, 44);
+            scanBeacons();
+        } else if (g_scanMode == 4) {                      // Pure 44-byte unsequenced SCAN_DONE after ACK
+            mcuReply(0x01, seq, body, 44);
+            scanBeacons();
+            hw_model_inject_scan_done(44, 0);
+        } else if (g_scanMode == 5) {                      // EARLY pure 44-byte unsequenced SCAN_DONE before ACK
+            scanBeacons();
+            hw_model_inject_scan_done(44, 0);
+            mcuReply(0x01, seq, body, 44);
+        }
+        return;
+    } else if (cid == 0x16 && tag == 2 && plen >= 1 && g_cancelMode != 0) {
+        if (g_cancelMode == 2) {                           // late 44B SCAN_DONE drained during ScanCancelling before cancel ACK
+            hw_model_inject_scan_done(44, 0);
+            mcuReply(0x01, seq, body, 44);
+        } else if (g_cancelMode == 3) {                    // late 48B SCAN_DONE drained during ScanCancelling before cancel ACK
+            mcuReply(0x0e, 0, std::vector<uint8_t>{ pl[0] }, 44);
+            mcuReply(0x01, seq, body, 44);
+        } else if (g_cancelMode == 4) {                    // two 44B SCAN_DONE events drained during ScanCancelling before cancel ACK
+            hw_model_inject_scan_done(44, 0);
+            hw_model_inject_scan_done(44, 0);
+            mcuReply(0x01, seq, body, 44);
+        } else if (g_cancelMode == 5) {                    // malformed 46B event during ScanCancelling before cancel ACK (must reject)
+            hw_model_inject_scan_done(46, 0);
+            mcuReply(0x01, seq, body, 44);
+        }
+        // g_cancelMode == 1 drops the cancel ACK so scanCancel() returns -12
+        return;
     } else {
         mcuReply(0x01, seq, body, 44);                 // GUESS: every other UNI command is accepted with a bare result event
     }
@@ -242,9 +298,9 @@ void Mt7925Model::mcuTx(const uint8_t *m, uint32_t len) {
         ev[5] = pl[9];
         mcuReply(0x27, 0, ev, 48);
     }
-    if (cid == 0x16) {                                 // SCAN_REQ: beacons on the data ring, then SCAN_DONE
+    if (cid == 0x16 && tag == 1) {                     // UNI_SCAN_REQ: beacons on the data ring, then SCAN_DONE echoing pl[0]
         scanBeacons();
-        mcuReply(0x0e, 0, std::vector<uint8_t>{}, 44);
+        mcuReply(0x0e, 0, std::vector<uint8_t>{ plen >= 1 ? pl[0] : (uint8_t)0 }, 44);
     }
 }
 

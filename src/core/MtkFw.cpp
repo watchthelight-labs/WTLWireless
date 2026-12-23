@@ -546,12 +546,14 @@ void WTLWireless::quiesce(const char *why) {
     quiesced = true;
     if (timer) timer->cancelTimeout();
     if (irqIndex >= 0) pci->disableInterrupt(irqIndex);
+    scanAbort(false);
     rawWrite(WFDMA0_HOST_INT_ENA, 0);
     rawWrite(PCIE_MAC_INT_ENABLE, 0);
     int drv = drvOwn();
     rawWrite(WFDMA0_GLO_CFG, rawRead(WFDMA0_GLO_CFG) & ~(GLO_TX_DMA_EN | GLO_RX_DMA_EN));
     bool idle = pollMsec(WFDMA0_GLO_CFG, GLO_TX_DMA_BUSY | GLO_RX_DMA_BUSY, 0, 100, 1);
     bool rst = wfsysReset();
+    if (rst) scanAbort(true);                                     // hardware WFSYS reset confirmed
     pci->setBusMasterEnable(false);                               // no DMA into host memory past this point
     IOLog("WTLWireless: quiesced for %s (drv_own %d, dma idle %d, wfsys reset %d)\n", why, drv, idle, rst);
 }

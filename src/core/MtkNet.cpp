@@ -536,10 +536,10 @@ int WTLWireless::reload(const char *why) {
     setProperty("MtkStallPostMortem", pm);
     IOLog("WTLWireless: reload: %s\n", pm);
     fwDead = true;                              // the teardown below must not wait 3 s per firmware command
-    bool scanWasRunning = scanRunning;
     joinTeardown(0);
-    scanRunning = false;
-    if (scanWasRunning && feScanDone && fe.ctx) feScanDone(fe.ctx, -1, 0);
+    // Abort active scan without clearing prevScanUnresolved yet; hwInit(true) calls scanAbort(true) only after
+    // hwStart() (WFSYS reset + WFDMA reset + firmware reload) and event-channel re-init succeed.
+    scanAbort(false);
     for (uint16_t i = 0; i < txData.n; i++) txBusy[i] = false;
     txInFlight = 0;
     stallFreezeRx = false;
@@ -713,7 +713,7 @@ void WTLWireless::publishW6() {
     setNum("MtkW6Rejoins", rejoins);
     setNum("MtkW6Keepalives", keepalives);
     setNum("MtkW6Link", (linkUp ? 1 : 0) | (ifEnabled ? 2 : 0) | (linkReported ? 4 : 0) | (portOpen ? 8 : 0));
-    char s[200];
+    char s[256];
     size_t k = 0;
     s[0] = 0;
     for (int t = 0; t < 32 && k + 12 < sizeof(s); t++)
@@ -725,9 +725,17 @@ void WTLWireless::publishW6() {
         if (evCount[e]) k += snprintf(s + k, sizeof(s) - k, "%s%02x:%u", k ? " " : "", e, evCount[e]);
     setProperty("MtkW6EventIds", s[0] ? s : "none");
     // 0.9.0 machines
-    snprintf(s, sizeof(s), "scans %u fails %u bss %d running %u wanted %u userpending %u", scans, scanFails, nBss, scanRunning,
+    snprintf(s, sizeof(s), "scans %u fails %u bss %d running %u wanted %u userpending %u", scans, scanFails, nBss, scanInFlight(),
              scanWanted, userScanPending);
     setProperty("MtkW1Scan", s);
+    snprintf(s, sizeof(s),
+             "mode %s phase %u unresolved %u debt %u retries %u bad_len %u idle_ign %u stale_seq %u unseq_drop %u unconf %u early_ok %u early_drop %u resync %u/%u reloads %u deferred %u recoveries %u",
+             scanMode == ScanModeSequenced ? "seq" : "unseq",
+             (unsigned)scanPhase, prevScanUnresolved, unseqDebt, unseqRecoveryRetries, scanBadLen,
+             scanIgnoredIdle, scanStaleSeq, scanUnverifiedDrop, scanUnconfirmedDone,
+             scanEarlyConsumed, scanEarlyDiscarded, scanResyncSuccesses, scanResyncAttempts,
+             scanResyncReloads, scanResyncDeferred, scanRecoveries);
+    setProperty("MtkW4ScanState", s);
     snprintf(s, sizeof(s), "state %u joins %u fails %u last %u rejoins %u authtx %u assoctx %u tries %u", joinState, joins,
              joinFailures, lastResult, rejoins, authTx, assocTx, joinTries);
     setProperty("MtkW1Join", s);
@@ -1153,7 +1161,7 @@ int WTLWireless::opSetCountry(void *core, const char alpha2[2]) {
 void WTLWireless::countryService() {
     if (!countryPending || fwDead) return;
     if (joinState && !(linkUp && portOpen)) return;
-    if (scanStartedAt && !scanDone) return;
+    if (scanInFlight()) return;
     countryPending = false;
     if (!memcmp(country, countryWanted, 2)) return;
     memcpy(country, countryWanted, 3);

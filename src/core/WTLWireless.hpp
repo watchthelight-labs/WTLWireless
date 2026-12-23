@@ -136,13 +136,50 @@ private:
     int loadRam();
 
     // MtkScan.cpp: W4, and the W1 scan machine + BSS cache
+    enum ScanPhase : uint8_t {
+        ScanIdle = 0,
+        ScanStarting = 1,
+        ScanRunning = 2,
+        ScanCancelling = 3,
+    };
+    enum ScanMode : uint8_t {
+        ScanModeSequenced = 0,
+        ScanModeUnsequenced = 1,
+    };
+    static constexpr uint32_t MTK_FW_CAP_SCAN_SEQ = 1u << 0;
+    static constexpr uint8_t kMaxUnseqRecoveryRetries = 3;
+    static constexpr uint8_t kMaxUnseqReloads = 2;
+    static constexpr uint32_t kMaxUnseqRecoveryWaitMs = 45000;
+    static constexpr uint32_t kUnseqCooldownTicks = 10000;
+    struct ScanPairLog {
+        uint8_t reqTok;
+        int8_t ackRc;
+        uint8_t evTok;
+        uint8_t outcome;     // 0=in-flight, 1=done, 2=early-done, 3=timeout, 4=req-fail, 5=aborted, 6=unconfirmed
+        uint16_t evLen;
+        int8_t cancelRc;
+        uint8_t mode;
+    };
+    static constexpr uint8_t MTK_SCAN_PAIR_RING = 8;
     int uniCmd(uint8_t cid, const void *payload, uint32_t plen, bool query, uint8_t *ev, uint32_t evMax, uint32_t *evLen);
     void pollRx();
     void mtkParseFrame(const uint8_t *p, uint32_t len);
     int hwInit(bool keepMac = false);
     int devInfo(bool enable);
     uint8_t bandIdx() const { return (chip->quirks & MTK_Q_BAND_IDX) ? devBand : 0xff; }
+    bool scanInFlight() const { return scanPhase != ScanIdle; }
+    void setFwScanCaps(uint32_t caps);
+    void updateScanMode();
+    void handleScanDoneEvent(const uint8_t *p, uint32_t len);
+    void drainMcuEventsInCancelling();
+    int scanResyncCancel();
+    void handleUnseqRecoveryBound(int crc);
     int scanStart();
+    int scanCancel();
+    void scanAbort(bool syncPoint);
+    void openScanPair(uint8_t reqTok, int8_t ackRc);
+    void finishScanPair(uint8_t evTok, uint16_t evLen, uint8_t outcome, int8_t cancelRc = 0);
+    void publishScanPairs();
     void scanService();
     void bssAge();
     void bssNote(const uint8_t *frame, uint32_t len, const char *ssid, uint8_t ssidLen, uint8_t ch, int8_t rssi);
@@ -322,16 +359,32 @@ private:
 
     uint8_t mac[6] = {};
     uint32_t macChanges = 0;                   // station address changes applied through set_mac (MtkMacChanges)
-    bool scanDone = false;
+    bool scanDone = false, scanDoneBuffered = false;
     uint32_t rxFrames = 0, rxBeacons = 0, rxOther = 0;
 
     // W1 scan machine and BSS cache
     MtkBss bss[MTK_BSS_CACHE];
     int nBss = 0;
     uint32_t bssGen = 0;                       // bumped per scan, see MtkBss::seenGen
+    ScanPhase scanPhase = ScanIdle;
+    ScanMode scanMode = ScanModeSequenced;
+    uint32_t fwCaps = MTK_FW_CAP_SCAN_SEQ;
+    bool fwCapsExplicit = false;
     bool scanRunning = false, scanWanted = false, scanEverDone = false;
-    uint32_t scanStartedAt = 0, scanDoneAt = 0, scanFinishedAt = 0, scans = 0, scanFails = 0;
-    uint8_t scanSeq = 0;
+    bool prevScanUnresolved = false, scanRoundUnconfirmed = false, unseqAmbiguousSeen = false;
+    uint32_t scanStartedAt = 0, scanDoneAt = 0, scanFinishedAt = 0, scanRetryAt = 0, unseqRecoveryStartAt = 0;
+    uint32_t scans = 0, scanFails = 0;
+    uint32_t scanIgnoredIdle = 0, scanStaleSeq = 0, scanUnverifiedDrop = 0, scanBadLen = 0, scanUnconfirmedDone = 0;
+    uint32_t scanEarlyConsumed = 0, scanEarlyDiscarded = 0, scanRecoveries = 0;
+    uint32_t scanResyncAttempts = 0, scanResyncSuccesses = 0, scanResyncReloads = 0, scanResyncDeferred = 0;
+    uint32_t scanCancelLastMs = 0;
+    int32_t scanCancelLastRc = 0;
+    uint8_t scanSeq = 0, activeScanToken = 0, lastTimedOutToken = 0, scanBufferedToken = 0;
+    uint8_t unseqDebt = 0, unseqRecoveryRetries = 0, unseqReloads = 0;
+    uint16_t scanBufferedLen = 0;
+    ScanPairLog scanPairs[MTK_SCAN_PAIR_RING] = {};
+    uint32_t scanPairCount = 0;
+    int8_t activeScanPairSlot = -1;
     uint8_t devBand = 0;                       // MTK_Q_BAND_IDX chips: band_idx of the DEV_INFO record (0 2.4 GHz, 1 5 and 6 GHz)
     bool userScanPending = false;              // a userspace scan: the auto-open fallback waits for its outcome
     uint32_t userScanDoneAt = 0, firstScanDoneAt = 0;
