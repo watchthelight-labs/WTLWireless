@@ -81,6 +81,16 @@ scripts under `tests/`); the tools that need macOS were not compiled there.
   to carry the result and the access point of an earlier join.
 - `tools/native-refused.py` lists the requests of macOS that the native front end refuses, from one `ioreg` output or from two,
   before and after a click. Every version so far already counts them in `MtkNativeCalls`, so no special build is needed.
+- Core: a new country is sent again, up to three times, when its domain command failed, and it no longer waits for a scan that
+  ended without `SCAN_DONE`. A request that failed for good can be made again with the same country.
+- Core: the A-MPDU length of a VHT access point no longer reaches the spacing field of the station record.
+- Core: the station record, which carries the keys, is wiped from the command ring once the firmware has answered, and DMA memory
+  is wiped before it is freed. A command that times out stays in the ring until the ring is freed.
+- Core: `MtkW9Txs` shows the tries of format 0 records and the MPDU counts of format 1 records apart (`avg_tries`, `avg_mpdus`).
+- Native: `free()` after a failed lock allocation no longer takes the missing lock.
+- Bluetooth: the loader pauses 1 ms after an event of another command and logs the first four of them only.
+- `tools/kcabi`: the default paths are inside this checkout, a missing reference dump is named, and `genhdr.py check` ignores the
+  banner lines.
 - Bluetooth: a silent FUNC_CTRL after a fresh firmware download now triggers the subsystem reset too, as Linux does for the 7925.
 - Bluetooth: `MtkBtFuncCtrlStatus` is published only when the event carries a status word; `MtkBtFuncCtrlLen` and
   `MtkBtFuncCtrlFlag` are new. The old `0xffff` was the loader's own marker, not a value from the chip.
