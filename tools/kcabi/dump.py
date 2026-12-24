@@ -30,7 +30,7 @@ sys.path.insert(0, HERE)
 from kcfile import KC          # noqa: E402
 from disasm import Disassembler  # noqa: E402
 
-REPO = os.path.abspath(os.path.join(HERE, '..', '..', '..'))
+REPO = os.path.abspath(os.path.join(HERE, '..', '..'))
 REF_DEFAULT = os.path.join(REPO, 'tooling', 'community', 'ga403wm-hackintosh', 'abi', 'native-wifi', '24H32')
 
 # Classes whose full vtable + method list is written (the 24H32 set, plus the ones a front end subclasses or calls).
@@ -84,6 +84,10 @@ def write(path, lines):
 def ref_functions(ref):
     """Symbol names of every function the reference dump disassembled (first line '# 0x<addr> <symbol>')."""
     names = set()
+    if not os.path.isdir(ref):
+        print('dump.py: no reference dump at %s: only the vtable classes and functions-extra.txt are disassembled (--ref names one)' % ref,
+              file=sys.stderr)
+        return []
     for root, _dirs, files in os.walk(ref):
         for fn in files:
             if not fn.endswith('.asm.txt'):
