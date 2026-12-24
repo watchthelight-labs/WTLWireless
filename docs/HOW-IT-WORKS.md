@@ -79,7 +79,7 @@ A stuck chip gets `reload`: the link goes down (a native front end sees a link l
 
 ### Scanning
 
-`scanStart` sends a hardware scan (UNI SCAN, all channels including DFS on 5 GHz, with the SSIDs of saved networks as directed probes). The firmware returns beacons and probe responses as frames on the MCU ring; `rxFrame` classifies them, `mtkParseFrame` pulls out SSID, channel, capability, RSN or WPA element and the HT/VHT elements. Each network goes into a cache of 48 entries keyed by BSSID with its security type (`mtk_rsn_parse` in `MtkSupp.c` decides whether the driver can join it: AKM PSK with pairwise CCMP, group CCMP or TKIP), RSSI from the RCPI in the RX descriptor, and a last-seen time. Entries unseen for 60 s are dropped. Beacons heard while associated keep the cache fresh. Scans start only while idle or connected, never during an authentication, and no join starts while a scan runs.
+`scanStart` sends a hardware scan (UNI SCAN, all channels including DFS on 5 GHz, with the SSIDs of saved networks as directed probes). The firmware returns beacons and probe responses as frames on the MCU ring; `rxFrame` classifies them, `mtkParseFrame` pulls out SSID, channel, capability, RSN or WPA element and the HT/VHT elements. Each network goes into a cache of 128 entries keyed by BSSID with its security type (`mtk_rsn_parse` in `MtkSupp.c` decides whether the driver can join it: AKM PSK with pairwise CCMP, group CCMP or TKIP), RSSI from the RCPI in the RX descriptor, and a last-seen time. Entries unseen for 60 s are dropped. Beacons heard while associated keep the cache fresh. Scans start only while idle or connected, never during an authentication, and no join starts while a scan runs.
 
 ### Joining
 
@@ -123,7 +123,7 @@ Received data frames are translated back to Ethernet (`rxFrame`, then `rx` on th
 
 ### The user client
 
-`WTLWirelessUserClient` (`MtkUserClient.cpp`) is created per process that opens the service. Its five methods (scan, results, join, disconnect, status) run under the core's work loop gate through `runAction`; they set flags or copy snapshots and never issue a firmware command themselves, so a call waits at most for one command to finish (3 s worst case). Scan, join and disconnect need admin; status and results do not. The data shapes are fixed-size integers in `MtkUserApi.h`, the same in the kernel and in a 64-bit user process.
+`WTLWirelessUserClient` (`MtkUserClient.cpp`) is created per process that opens the service. Its six methods (scan, results, join, disconnect, status and tune) run under the core's work loop gate through `runAction`; they set flags or copy snapshots and never issue a firmware command themselves, so a call waits at most for one command to finish (3 s worst case). Scan, join, disconnect and tune need admin; status and results do not. The data shapes are fixed-size integers in `MtkUserApi.h`, the same in the kernel and in a 64-bit user process.
 
 ### Threading
 

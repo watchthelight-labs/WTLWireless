@@ -154,7 +154,7 @@ struct mtk_core_ops_v3 {
     int (*get_bss)(void *core, uint32_t index, struct mtk_bss_info *out);
     // the primary 20 MHz channels of the regulatory domain the core scans and joins. Any thread. *count written.
     int (*get_channels)(void *core, uint8_t *list, uint32_t max, uint32_t *count);
-    // one Ethernet frame as bytes (14-byte header + payload, 60..1514); same results as tx. Gate held.
+    // one Ethernet frame as bytes (14-byte header + payload, 14..1514); same results as tx. Gate held.
     int (*tx_bytes)(void *core, const uint8_t *frame, uint32_t len);
 };
 
