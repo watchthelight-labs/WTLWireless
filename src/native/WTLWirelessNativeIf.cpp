@@ -185,6 +185,7 @@ bool WTLWirelessNativeIf::bindCore() {
 }
 
 void WTLWirelessNativeIf::unbindCore() {
+    if (!lock) return;                           // free() after an init() that got no lock: nothing was bound
     bool was;
     IOLockLock(lock);
     was = bound;
