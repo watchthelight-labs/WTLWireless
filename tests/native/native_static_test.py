@@ -157,7 +157,7 @@ def main():
     check('sample: unbindCore with a guard for the lock is fine', not unbind_without_lock_guard(lock_s))
     check('sample: unbindCore without the guard is caught', unbind_without_lock_guard(lock_s.replace('if (!lock) return;', '')))
     check('src/native: unbindCore copes with a lock that init() could not allocate',
-          not unbind_without_lock_guard(open(os.path.join(ROOT, 'src', 'native', 'WTLWirelessNativeIf.cpp'), encoding='utf-8').read()))
+          not unbind_without_lock_guard(open(os.path.join(nat, 'WTLWirelessNativeIf.cpp'), encoding='utf-8').read()))
     check('src/native: setWCL_ASSOCIATE resets the join state before the core join', not join_state_after_core_join(req))
     return fails
 
