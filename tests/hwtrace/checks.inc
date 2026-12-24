@@ -452,7 +452,33 @@ static void checksQosCut(Core *d) {
     check(d->rxAmsdu == am0 + 1, "rx: the A-MSDU bit of a complete QoS frame is still seen");
 }
 
+// STA_REC_PHY of the AP: the A-MPDU byte has a two bit length exponent and the spacing above it. The exponent of a VHT access
+// point goes up to 7 and must not reach the spacing (mt76 masks it with IEEE80211_HT_AMPDU_PARM_FACTOR).
+static void checksAmpdu(Core *d) {
+    bool ht = d->htActive, vht = d->vhtActive;
+    uint8_t am = d->apAmpdu;
+    uint32_t cap = d->apVhtCap;
+    auto phy = [&](uint32_t vhtExp, uint8_t spacing) {
+        d->htActive = d->vhtActive = true;
+        d->apAmpdu = (uint8_t)(3 | (spacing << 2));
+        d->apVhtCap = (cap & ~(7u << 23)) | (vhtExp << 23);
+        d->staRec(2, false, d->aid);
+        const std::vector<uint8_t> &v = g_model->lastUni[0x03];
+        for (size_t o = 8; o + 4 <= v.size(); o += (size_t)(v[o + 2] | v[o + 3] << 8)) {
+            if ((v[o] | v[o + 1] << 8) == 0x15) return v[o + 7] | v[o + 10] << 8;
+            if (!(v[o + 2] | v[o + 3] << 8)) break;
+        }
+        return -1;
+    };
+    check(phy(7, 4) == (3 | 4 << 2 | 7 << 8), "ampdu: a VHT length exponent of 7 leaves the spacing (2 us) alone");
+    check(phy(7, 5) == (3 | 5 << 2 | 7 << 8), "ampdu: the usual exponent 7 with 4 us is unchanged");          // quiet twin
+    check(phy(0, 4) == (3 | 4 << 2 | 3 << 8), "ampdu: without a longer VHT exponent the HT value is sent");    // quiet twin
+    d->htActive = ht; d->vhtActive = vht; d->apAmpdu = am; d->apVhtCap = cap;
+    d->staRec(2, false, d->aid);
+}
+
 static void checksLinked(Core *d) {
+    checksAmpdu(d);
     checksQosCut(d);
     checksBar(d);
     checksOpsGate(d);
