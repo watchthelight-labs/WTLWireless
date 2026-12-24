@@ -44,6 +44,7 @@ constexpr uint32_t BCN_LOSS_WAIT_MS = 3000;      // ticks are 1 ms
 constexpr uint32_t TX_LOST_TICKS = 500;
 constexpr uint64_t LINK_SPEED = 54000000ULL;    // what en1 reports while associated (0.5.0 on)
 constexpr uint32_t REJOIN_DELAY_TICKS = 500;
+constexpr uint8_t COUNTRY_TRIES = 3;           // a domain command that fails is sent this many times
 
 inline uint32_t le32(const uint8_t *p) { return (uint32_t)p[3] << 24 | (uint32_t)p[2] << 16 | (uint32_t)p[1] << 8 | p[0]; }
 inline uint16_t le16(const uint8_t *p) { return (uint16_t)(p[1] << 8 | p[0]); }
@@ -350,7 +351,8 @@ void WTLWireless::txStatus(const uint8_t *p, uint32_t len) {
         txsBw[((w[0] >> 29) & 7) & 3]++;
         if (w[0] & (7u << 16)) txsAckErr++;
         txsPwrSum += (int8_t)(w[1] & 0xff);
-        txsCountSum += fmt == 0 ? ((w[5] >> 25) & 0x1f) : ((w[5] >> 24) & 0xff);
+        if (fmt == 0) { txsCountRecords++; txsCountSum += (w[5] >> 25) & 0x1f; }   // tries of one frame
+        else txsMpduSum += (w[5] >> 24) & 0xff;                    // format 1 counts MPDUs, not tries
         txsDelaySum += w[2] & 0xffff;                              // TXS2 TX_DELAY
         uint32_t seq = w[1] >> 20;                                 // TXS1 SEQNO: does the hardware number frames?
         if (txsRecords > 1) txsSeqSpan = (seq - txsLastSeq) & 0xfff;
@@ -712,9 +714,11 @@ void WTLWireless::publishW6() {
     setNum("MtkW8AddbaDeclined", addbaDeclined);
     setNum("MtkW8RxAmsdu", rxAmsdu);
     if (txsRecords) {
-        char t[200];
-        snprintf(t, sizeof(t), "n %u ackerr %u avg_tries x10 %u avg_pwr x10 %d mode %u/%u/%u/%u/%u nss %u/%u mcs0-9 %u/%u/%u/%u/%u/%u/%u/%u/%u/%u bw %u/%u/%u",
-                 txsRecords, txsAckErr, txsCountSum * 10 / txsRecords, (int)(txsPwrSum * 10 / (int32_t)txsRecords),
+        char t[256];
+        uint32_t mpduRecords = txsRecords - txsCountRecords;
+        snprintf(t, sizeof(t), "n %u ackerr %u avg_tries x10 %u (of %u) avg_mpdus x10 %u (of %u) avg_pwr x10 %d mode %u/%u/%u/%u/%u nss %u/%u mcs0-9 %u/%u/%u/%u/%u/%u/%u/%u/%u/%u bw %u/%u/%u",
+                 txsRecords, txsAckErr, txsCountRecords ? txsCountSum * 10 / txsCountRecords : 0, txsCountRecords,
+                 mpduRecords ? txsMpduSum * 10 / mpduRecords : 0, mpduRecords, (int)(txsPwrSum * 10 / (int32_t)txsRecords),
                  txsMode[0], txsMode[1], txsMode[2], txsMode[4], txsMode[8], txsNss[0], txsNss[1],
                  txsMcs[0], txsMcs[1], txsMcs[2], txsMcs[3], txsMcs[4], txsMcs[5], txsMcs[6], txsMcs[7], txsMcs[8], txsMcs[9],
                  txsBw[0], txsBw[1], txsBw[2]);
@@ -1231,14 +1235,18 @@ int WTLWireless::opSetCountry(void *core, const char alpha2[2]) {
 void WTLWireless::countryService() {
     if (!countryPending || fwDead || csaState) return;      // csaState: not across a channel switch
     if (joinState && !(linkUp && portOpen)) return;
-    if (scanStartedAt && !scanDone) return;
-    countryPending = false;
-    if (!memcmp(country, countryWanted, 2)) return;
+    if (scanRunning && !scanDone) return;                   // scanDone alone stays false after a scan that timed out or was refused
+    if (!countryUnsent && !memcmp(country, countryWanted, 2)) { countryPending = false; return; }
     memcpy(country, countryWanted, 3);
     int rc = domainStage();
     char t[64];
-    snprintf(t, sizeof(t), "country %s applied (rc %d)", country, rc);
+    snprintf(t, sizeof(t), "country %s %s (rc %d)", country, rc ? "not taken by the firmware" : "applied", rc);
     step(t);
+    countryUnsent = rc != 0;
+    if (rc && ++countryTries < COUNTRY_TRIES) return;       // still pending: again at the next service
+    countryPending = false;
+    countryTries = 0;
+    if (rc) countryWanted[0] = 0;                           // given up: the same request later is a new one
 }
 
 int WTLWireless::opGetMac(void *core, uint8_t out[6]) {

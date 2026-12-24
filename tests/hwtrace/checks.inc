@@ -452,7 +452,100 @@ static void checksQosCut(Core *d) {
     check(d->rxAmsdu == am0 + 1, "rx: the A-MSDU bit of a complete QoS frame is still seen");
 }
 
+// STA_REC_PHY of the AP: the A-MPDU byte has a two bit length exponent and the spacing above it. The exponent of a VHT access
+// point goes up to 7 and must not reach the spacing (mt76 masks it with IEEE80211_HT_AMPDU_PARM_FACTOR).
+static void checksAmpdu(Core *d) {
+    bool ht = d->htActive, vht = d->vhtActive;
+    uint8_t am = d->apAmpdu;
+    uint32_t cap = d->apVhtCap;
+    auto phy = [&](uint32_t vhtExp, uint8_t spacing) {
+        d->htActive = d->vhtActive = true;
+        d->apAmpdu = (uint8_t)(3 | (spacing << 2));
+        d->apVhtCap = (cap & ~(7u << 23)) | (vhtExp << 23);
+        d->staRec(2, false, d->aid);
+        const std::vector<uint8_t> &v = g_model->lastUni[0x03];
+        for (size_t o = 8; o + 4 <= v.size(); o += (size_t)(v[o + 2] | v[o + 3] << 8)) {
+            if ((v[o] | v[o + 1] << 8) == 0x15) return v[o + 7] | v[o + 10] << 8;
+            if (!(v[o + 2] | v[o + 3] << 8)) break;
+        }
+        return -1;
+    };
+    check(phy(7, 4) == (3 | 4 << 2 | 7 << 8), "ampdu: a VHT length exponent of 7 leaves the spacing (2 us) alone");
+    check(phy(7, 5) == (3 | 5 << 2 | 7 << 8), "ampdu: the usual exponent 7 with 4 us is unchanged");          // quiet twin
+    check(phy(0, 4) == (3 | 4 << 2 | 3 << 8), "ampdu: without a longer VHT exponent the HT value is sent");    // quiet twin
+    d->htActive = ht; d->vhtActive = vht; d->apAmpdu = am; d->apVhtCap = cap;
+    d->staRec(2, false, d->aid);
+}
+
+// key material does not stay in the DMA memory: the slot of a station record is wiped once the firmware has answered,
+// and every block is wiped before it goes back to the system
+static void checksKeyWipe(Core *d) {
+    uint8_t pl[64];
+    memset(pl, 0xa7, sizeof(pl));
+    auto left = [&] {
+        uint32_t n = 0;
+        for (uint32_t i = 0; i < d->txMcu.n * d->txMcu.bufSize; i++) n += d->txMcu.bufs.va[i] == 0xa7;
+        return n;
+    };
+    uint32_t before = left();
+    check(d->uniCmd(0x03, pl, sizeof(pl), false, nullptr, 0, nullptr) == 0 && g_model->lastUni[0x03] == std::vector<uint8_t>(pl, pl + sizeof(pl)),
+          "keys: the station record reaches the firmware whole");                                  // quiet twin
+    check(left() < before + 32, "keys: a station record does not stay in the command ring");
+    MtkDmaMem m;
+    check(m.alloc(4096, nullptr) == 0, "keys: a DMA block for the test");
+    IOBufferMemoryDescriptor *keep = m.bmd;
+    keep->retain();                              // the memory outlives free(), so it can be looked at
+    memset(m.va, 0xa7, 4096);
+    const uint8_t *va = m.va;
+    m.free();
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < 4096; i++) n += va[i] != 0;
+    check(n == 0, "keys: a DMA block is wiped before it is given back");
+    keep->release();
+}
+
+// a new country: sent when no scan runs, sent again when the firmware did not take it
+static void checksCountry(Core *d) {
+    bool sr = d->scanRunning, sd = d->scanDone;
+    uint32_t sa = d->scanStartedAt;
+    auto sent = [&] { auto it = g_model->lastUni.find(0x15); return it == g_model->lastUni.end() ? std::string() : std::string(it->second.begin(), it->second.begin() + 2); };
+    d->scanStartedAt = 1; d->scanDone = false; d->scanRunning = true;
+    Core::opSetCountry(d, "FR");
+    d->countryService();
+    check(d->countryPending && sent() != "FR", "country: waits while a scan runs");               // quiet twin
+    d->scanRunning = false;                      // the scan ended without its SCAN_DONE (timeout, refused request, reload)
+    d->countryService();
+    check(!d->countryPending && sent() == "FR", "country: does not wait for a scan that ended without SCAN_DONE");
+    d->scanDone = true;
+
+    uint32_t size = d->txMcu.bufSize;
+    d->txMcu.bufSize = 0;                        // no command reaches the firmware
+    Core::opSetCountry(d, "IT");
+    d->countryService();
+    check(d->countryPending && sent() == "FR", "country: a failed domain command is not the end of the request");
+    d->txMcu.bufSize = size;
+    d->countryService();
+    check(!d->countryPending && sent() == "IT", "country: the next try sends it");
+    d->txMcu.bufSize = 0;
+    Core::opSetCountry(d, "FR");
+    for (int i = 0; i < 10; i++) d->countryService();
+    check(!d->countryPending, "country: the tries end");
+    d->txMcu.bufSize = size;
+    Core::opSetCountry(d, "FR");
+    d->countryService();
+    check(sent() == "FR", "country: the same request after a failure is sent, not taken as done");
+    g_model->lastUni.erase(0x15);
+    Core::opSetCountry(d, "FR");
+    d->countryService();
+    check(sent().empty(), "country: the country in force is not sent again");                     // quiet twin
+    Core::opSetCountry(d, "US");
+    d->countryService();
+    d->scanRunning = sr; d->scanDone = sd; d->scanStartedAt = sa;
+}
+
 static void checksLinked(Core *d) {
+    checksAmpdu(d);
+    checksKeyWipe(d);
     checksQosCut(d);
     checksBar(d);
     checksOpsGate(d);
@@ -513,8 +606,10 @@ static void checksLinked(Core *d) {
     feedTxs(d, TxsPkt().add(f0));
     check(d->txsCountSum - c0 == 3, "txs: format 0 tx count from bits 29:25");
     c0 = d->txsCountSum;
+    uint32_t cr0 = d->txsCountRecords, m0 = d->txsMpduSum;
     feedTxs(d, TxsPkt().add(f1));
-    check(d->txsCountSum - c0 == 200, "txs: format 1 tx count from bits 31:24");
+    check(d->txsMpduSum - m0 == 200, "txs: format 1 MPDU count from bits 31:24");
+    check(d->txsCountSum == c0 && d->txsCountRecords == cr0, "txs: an MPDU count is not added to the tries");
 
     // STBC halves the space-time streams: nss field 1 (two streams) with STBC is one stream
     uint32_t n0 = d->txsNss[0];
@@ -560,6 +655,7 @@ static void checksLinked(Core *d) {
 }
 
 static void checksLeft(Core *d) {
+    checksCountry(d);
     check(d->txBaTries == 0 && d->txBaRequests >= 4, "ba: the ADDBA attempts of the old link are not held against the next one");
     {   // the next link, as far as the gate sees it: everything else true, the first request may go out
         bool lu = d->linkUp, po = d->portOpen, ha = d->htActive, bo = d->txBaOn;

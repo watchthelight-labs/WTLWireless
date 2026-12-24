@@ -104,6 +104,11 @@ def rssi_flag_on_unknown(src):
     body = body[:body.index('\n}\n')]
     return '0x4000u' in body and '(b.rssi != -127 ? 0x4000u' not in body
 
+def unbind_without_lock_guard(src):
+    """free() runs unbindCore() after an init() whose IOLockAlloc failed: the lock may be missing"""
+    body = re.search(r'::unbindCore\(\) \{\n(.*?)\n\}', src, re.S).group(1)
+    return not re.search(r'if \(!lock\) return;', body.split('IOLockLock(lock)')[0])
+
 def main():
     nat = os.path.join(ROOT, 'src', 'native')
     sources = [open(os.path.join(nat, f), encoding='utf-8').read() for f in sorted(os.listdir(nat)) if f.endswith('.cpp')]
@@ -148,6 +153,11 @@ def main():
     check('sample: rssi flag from the unknown value is fine', not rssi_flag_on_unknown('void buildBeacon(){ f(b.rssi != -127 ? 0x4000u : 0u); }\n}\n'))
     check('sample: rssi flag from nonzero is caught', rssi_flag_on_unknown('void buildBeacon(){ f(b.rssi ? 0x4000u : 0u); }\n}\n'))
     check('src/native: a BSS with unknown rssi (-127) is not reported as having a valid one', not rssi_flag_on_unknown(req))
+    lock_s = 'void WTLWirelessNativeIf::unbindCore() {\n    if (!lock) return;\n    IOLockLock(lock);\n}\n'
+    check('sample: unbindCore with a guard for the lock is fine', not unbind_without_lock_guard(lock_s))
+    check('sample: unbindCore without the guard is caught', unbind_without_lock_guard(lock_s.replace('if (!lock) return;', '')))
+    check('src/native: unbindCore copes with a lock that init() could not allocate',
+          not unbind_without_lock_guard(open(os.path.join(nat, 'WTLWirelessNativeIf.cpp'), encoding='utf-8').read()))
     check('src/native: setWCL_ASSOCIATE resets the join state before the core join', not join_state_after_core_join(req))
     return fails
 

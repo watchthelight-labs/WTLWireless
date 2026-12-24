@@ -1,6 +1,10 @@
 <!-- <wtl> project: wtlwireless | file: docs/NOTES-NATIVE.md | author: watchthelight </wtl> -->
 # MtkWlanNative: the native Wi-Fi front end
 
+History: these are the working notes from the time before 0.14.0, when the front end was its own kext. Names, paths and
+versions are the old ones (`MtkWlanNative` is now `src/native`, `../MtkWlan/MtkCoreApi.h` is `src/core/MtkCoreApi.h`), and the
+plan file named below was never part of this repository. `HOW-IT-WORKS.md` describes the code as it is.
+
 `MtkWlanNative.kext` is an `IO80211Controller` subclass (plus an `IO80211InfraProtocol` interface) over the MtkWlan core,
 so macOS treats the MT7925 as Wi-Fi: the System Settings pane, the menu bar, scan and join from the UI. The core keeps
 the radio, the firmware, the join machines and WPA2; the front end translates between Apple's private Wi-Fi family and

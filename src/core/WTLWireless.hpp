@@ -218,6 +218,8 @@ private:
     uint32_t coreChannels2(mtk_chan *list, uint32_t max);
     char country[3] = "US", countryWanted[3] = "US";   // 0.12.1: set_country, applied by the tick when no join runs
     bool countryPending = false;
+    bool countryUnsent = false;                        // the firmware did not take the last domain command
+    uint8_t countryTries = 0;                          // failed tries of the pending request
     void countryService();
     int roc(bool acquire, uint8_t ch = 0, uint32_t ms = 5000);   // ch 0 = tgtCh
     void hwPrep();
@@ -492,6 +494,7 @@ private:
 
     // 0.6.1 TX diagnostics: sampled TX status (rate, power, tries) and TX-free attempt counts
     uint32_t txsRecords = 0, txsAckErr = 0, txsCountSum = 0, txsSampleSeq = 0;
+    uint32_t txsCountRecords = 0, txsMpduSum = 0;   // format 0 records (tries in txsCountSum), MPDUs of the format 1 records
     uint32_t txsMode[16] = {}, txsMcs[16] = {}, txsNss[4] = {}, txsBw[4] = {};
     int32_t txsPwrSum = 0;
     uint32_t txsLast[8] = {};                  // the last record of any kind

@@ -252,7 +252,7 @@ int WTLWireless::staRec(uint8_t state, bool newly, uint16_t aidArg) {
     if (ht) {
         uint8_t af = apAmpdu & 3, mm = (apAmpdu >> 2) & 7;
         if (vht && ((apVhtCap >> 23) & 7) > af) af = (apVhtCap >> 23) & 7;
-        p[7] = (uint8_t)(af | (mm << 2));       // ampdu: factor | density
+        p[7] = (uint8_t)((af & 3) | (mm << 2)); // ampdu: factor (two bits, a VHT exponent goes up to 7) | density
         p[10] = af;                             // max_ampdu_len
     }
     // Linux mt7925_mcu_sta_cmd order: BASIC, PHY, HT, VHT, ..., RA, STATE, MLD, HDR_TRANS

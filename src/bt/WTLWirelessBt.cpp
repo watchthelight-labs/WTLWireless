@@ -340,12 +340,14 @@ int WTLWirelessBt::wmt(uint8_t op, uint8_t flag, const uint8_t *data, uint16_t d
         return -1;
     }
     uint64_t deadline = nowMs() + kWmtEventTimeoutMs;
+    uint32_t others = 0;
     while (!aborted() && nowMs() < deadline) {
         uint32_t n = 0;
         r = ctrl(0xC0, 0x01, 0x30, 0, ev, kEvBufSize, &n);
         if (r == kIOReturnSuccess && n >= 7) {
             if (ev[0] != kHciEvWmt || ev[3] != op) {   // struct btmtk_hci_wmt_evt: evt, plen, dir, op, dlen, flag
-                say("wmt op %u: other event %02x op %u n=%u", op, ev[0], ev[3], n);
+                if (others++ < 4) say("wmt op %u: other event %02x op %u n=%u", op, ev[0], ev[3], n);
+                IOSleep(1);      // as after an empty read, so that a chatty chip cannot keep this loop busy
                 continue;
             }
             if (evOut) {

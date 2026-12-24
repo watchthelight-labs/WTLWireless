@@ -24,7 +24,7 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-REPO = os.path.abspath(os.path.join(HERE, '..', '..', '..'))
+REPO = os.path.abspath(os.path.join(HERE, '..', '..'))
 
 # class -> parent, the header the parent comes from, derived dumps that name its pure slots (first wins)
 CLASSES = {
@@ -647,11 +647,20 @@ def check_class(d, cls, tmp, texts, flags):
                 clang_slots=max(got) if got else 0, apple_slots=last)
 
 
+def same_header(committed, fresh):
+    """Equal apart from the banner: the file name in the <wtl> line and the dump folder in the GENERATED line depend on where
+    the headers were made. The build, the kernel and everything below still count."""
+    def body(t):
+        t = re.sub(r'\A// <wtl>[^\n]*\n', '', t)
+        return re.sub(r'^// GENERATED from .*? \((?=macOS )', '// GENERATED (', t, count=1, flags=re.M)
+    return body(committed) == body(fresh)
+
+
 def cmd_check(d, out):
     texts, gens, sz, info = render_all(d)
     for c in ORDER:
         p = os.path.join(out, c + '.h')
-        if not os.path.exists(p) or open(p).read() != texts[c]:
+        if not os.path.exists(p) or not same_header(open(p).read(), texts[c]):
             print('%s: differs from a fresh generation (run gen)' % p)
             return 1
     tmp = tempfile.mkdtemp(prefix='kcabi-probe-')
