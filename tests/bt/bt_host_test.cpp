@@ -34,6 +34,7 @@ struct Script {
     int funcOnLen = 9;             // event length of the FUNC_CTRL answer: 7 = header only, 9 = with a status word
     uint16_t funcOnStatus = 0x0404;
     bool preloaded = false;        // every section is already in RAM from the previous boot
+    int otherEvents = 0;           // that many events of another command wait in front of the first FUNC_CTRL 1 answer
     bool rstDone = true;           // BT_MISC reports RST_DONE after a subsystem reset
 };
 struct World {
@@ -126,6 +127,7 @@ public:
             } else if (op == 6 && dlen == 1) {                        // FUNC_CTRL
                 if (b[8] == 1) {
                     W.funcOn++;
+                    for (; W.s.otherEvents > 0; W.s.otherEvents--) queue(0x55, 0, 7);
                     if (W.s.silentFuncOn > 0) W.s.silentFuncOn--;
                     else queue(6, 0, W.s.funcOnLen, W.s.funcOnStatus);
                 } else {
@@ -213,6 +215,29 @@ int main() {
         resetWorld(t);
         bt = startAndWait(p);
         CHECK("FUNC_CTRL answer with a status word: published as it is", bt->prop("MtkBtFuncCtrlStatus") == std::to_string(0x0404) && bt->prop("MtkBtFuncCtrlLen") == "9");
+        finish(bt, p);
+    }
+    // 5b. events of other commands in front of the answer: skipped with the same pause as an empty read, and not all logged
+    {
+        resetWorld(Script{});
+        FakeIntf *p; WTLWirelessBt *bt = startAndWait(p);
+        CHECK("other events: none in a normal start", !strstr(bt->log, "other event"));
+        finish(bt, p);
+        resetWorld(Script{});
+        uint64_t plain = gNowNs.load();
+        bt = startAndWait(p);
+        plain = gNowNs.load() - plain;
+        finish(bt, p);
+        Script s; s.otherEvents = 100;
+        resetWorld(s);
+        uint64_t t0 = gNowNs.load();
+        bt = startAndWait(p);
+        uint64_t took = gNowNs.load() - t0;
+        int lines = 0;
+        for (const char *q = bt->log; (q = strstr(q, "other event")); q++) lines++;
+        CHECK("other events: the answer behind them is still found", bt->prop("MtkBtState") == "ready" && W.funcOn == 1);
+        CHECK("other events: at least 1 ms between two reads", took >= plain + 100 * 1000000ull);
+        CHECK("other events: only the first few are logged", lines >= 1 && lines <= 4);
         finish(bt, p);
     }
     // 6. the log is written by the worker and by the power off thread
