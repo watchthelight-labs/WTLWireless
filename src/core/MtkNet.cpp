@@ -44,6 +44,7 @@ constexpr uint32_t BCN_LOSS_WAIT_MS = 3000;      // ticks are 1 ms
 constexpr uint32_t TX_LOST_TICKS = 500;
 constexpr uint64_t LINK_SPEED = 54000000ULL;    // what en1 reports while associated (0.5.0 on)
 constexpr uint32_t REJOIN_DELAY_TICKS = 500;
+constexpr uint8_t COUNTRY_TRIES = 3;           // a domain command that fails is sent this many times
 
 inline uint32_t le32(const uint8_t *p) { return (uint32_t)p[3] << 24 | (uint32_t)p[2] << 16 | (uint32_t)p[1] << 8 | p[0]; }
 inline uint16_t le16(const uint8_t *p) { return (uint16_t)(p[1] << 8 | p[0]); }
@@ -1231,14 +1232,18 @@ int WTLWireless::opSetCountry(void *core, const char alpha2[2]) {
 void WTLWireless::countryService() {
     if (!countryPending || fwDead || csaState) return;      // csaState: not across a channel switch
     if (joinState && !(linkUp && portOpen)) return;
-    if (scanStartedAt && !scanDone) return;
-    countryPending = false;
-    if (!memcmp(country, countryWanted, 2)) return;
+    if (scanRunning && !scanDone) return;                   // scanDone alone stays false after a scan that timed out or was refused
+    if (!countryUnsent && !memcmp(country, countryWanted, 2)) { countryPending = false; return; }
     memcpy(country, countryWanted, 3);
     int rc = domainStage();
     char t[64];
-    snprintf(t, sizeof(t), "country %s applied (rc %d)", country, rc);
+    snprintf(t, sizeof(t), "country %s %s (rc %d)", country, rc ? "not taken by the firmware" : "applied", rc);
     step(t);
+    countryUnsent = rc != 0;
+    if (rc && ++countryTries < COUNTRY_TRIES) return;       // still pending: again at the next service
+    countryPending = false;
+    countryTries = 0;
+    if (rc) countryWanted[0] = 0;                           // given up: the same request later is a new one
 }
 
 int WTLWireless::opGetMac(void *core, uint8_t out[6]) {

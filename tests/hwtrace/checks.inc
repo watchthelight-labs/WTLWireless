@@ -504,6 +504,45 @@ static void checksKeyWipe(Core *d) {
     keep->release();
 }
 
+// a new country: sent when no scan runs, sent again when the firmware did not take it
+static void checksCountry(Core *d) {
+    bool sr = d->scanRunning, sd = d->scanDone;
+    uint32_t sa = d->scanStartedAt;
+    auto sent = [&] { auto it = g_model->lastUni.find(0x15); return it == g_model->lastUni.end() ? std::string() : std::string(it->second.begin(), it->second.begin() + 2); };
+    d->scanStartedAt = 1; d->scanDone = false; d->scanRunning = true;
+    Core::opSetCountry(d, "FR");
+    d->countryService();
+    check(d->countryPending && sent() != "FR", "country: waits while a scan runs");               // quiet twin
+    d->scanRunning = false;                      // the scan ended without its SCAN_DONE (timeout, refused request, reload)
+    d->countryService();
+    check(!d->countryPending && sent() == "FR", "country: does not wait for a scan that ended without SCAN_DONE");
+    d->scanDone = true;
+
+    uint32_t size = d->txMcu.bufSize;
+    d->txMcu.bufSize = 0;                        // no command reaches the firmware
+    Core::opSetCountry(d, "IT");
+    d->countryService();
+    check(d->countryPending && sent() == "FR", "country: a failed domain command is not the end of the request");
+    d->txMcu.bufSize = size;
+    d->countryService();
+    check(!d->countryPending && sent() == "IT", "country: the next try sends it");
+    d->txMcu.bufSize = 0;
+    Core::opSetCountry(d, "FR");
+    for (int i = 0; i < 10; i++) d->countryService();
+    check(!d->countryPending, "country: the tries end");
+    d->txMcu.bufSize = size;
+    Core::opSetCountry(d, "FR");
+    d->countryService();
+    check(sent() == "FR", "country: the same request after a failure is sent, not taken as done");
+    g_model->lastUni.erase(0x15);
+    Core::opSetCountry(d, "FR");
+    d->countryService();
+    check(sent().empty(), "country: the country in force is not sent again");                     // quiet twin
+    Core::opSetCountry(d, "US");
+    d->countryService();
+    d->scanRunning = sr; d->scanDone = sd; d->scanStartedAt = sa;
+}
+
 static void checksLinked(Core *d) {
     checksAmpdu(d);
     checksKeyWipe(d);
@@ -614,6 +653,7 @@ static void checksLinked(Core *d) {
 }
 
 static void checksLeft(Core *d) {
+    checksCountry(d);
     check(d->txBaTries == 0 && d->txBaRequests >= 4, "ba: the ADDBA attempts of the old link are not held against the next one");
     {   // the next link, as far as the gate sees it: everything else true, the first request may go out
         bool lu = d->linkUp, po = d->portOpen, ha = d->htActive, bo = d->txBaOn;

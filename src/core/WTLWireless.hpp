@@ -218,6 +218,8 @@ private:
     uint32_t coreChannels2(mtk_chan *list, uint32_t max);
     char country[3] = "US", countryWanted[3] = "US";   // 0.12.1: set_country, applied by the tick when no join runs
     bool countryPending = false;
+    bool countryUnsent = false;                        // the firmware did not take the last domain command
+    uint8_t countryTries = 0;                          // failed tries of the pending request
     void countryService();
     int roc(bool acquire, uint8_t ch = 0, uint32_t ms = 5000);   // ch 0 = tgtCh
     void hwPrep();
