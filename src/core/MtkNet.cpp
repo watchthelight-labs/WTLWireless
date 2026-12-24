@@ -351,7 +351,8 @@ void WTLWireless::txStatus(const uint8_t *p, uint32_t len) {
         txsBw[((w[0] >> 29) & 7) & 3]++;
         if (w[0] & (7u << 16)) txsAckErr++;
         txsPwrSum += (int8_t)(w[1] & 0xff);
-        txsCountSum += fmt == 0 ? ((w[5] >> 25) & 0x1f) : ((w[5] >> 24) & 0xff);
+        if (fmt == 0) { txsCountRecords++; txsCountSum += (w[5] >> 25) & 0x1f; }   // tries of one frame
+        else txsMpduSum += (w[5] >> 24) & 0xff;                    // format 1 counts MPDUs, not tries
         txsDelaySum += w[2] & 0xffff;                              // TXS2 TX_DELAY
         uint32_t seq = w[1] >> 20;                                 // TXS1 SEQNO: does the hardware number frames?
         if (txsRecords > 1) txsSeqSpan = (seq - txsLastSeq) & 0xfff;
@@ -713,9 +714,11 @@ void WTLWireless::publishW6() {
     setNum("MtkW8AddbaDeclined", addbaDeclined);
     setNum("MtkW8RxAmsdu", rxAmsdu);
     if (txsRecords) {
-        char t[200];
-        snprintf(t, sizeof(t), "n %u ackerr %u avg_tries x10 %u avg_pwr x10 %d mode %u/%u/%u/%u/%u nss %u/%u mcs0-9 %u/%u/%u/%u/%u/%u/%u/%u/%u/%u bw %u/%u/%u",
-                 txsRecords, txsAckErr, txsCountSum * 10 / txsRecords, (int)(txsPwrSum * 10 / (int32_t)txsRecords),
+        char t[256];
+        uint32_t mpduRecords = txsRecords - txsCountRecords;
+        snprintf(t, sizeof(t), "n %u ackerr %u avg_tries x10 %u (of %u) avg_mpdus x10 %u (of %u) avg_pwr x10 %d mode %u/%u/%u/%u/%u nss %u/%u mcs0-9 %u/%u/%u/%u/%u/%u/%u/%u/%u/%u bw %u/%u/%u",
+                 txsRecords, txsAckErr, txsCountRecords ? txsCountSum * 10 / txsCountRecords : 0, txsCountRecords,
+                 mpduRecords ? txsMpduSum * 10 / mpduRecords : 0, mpduRecords, (int)(txsPwrSum * 10 / (int32_t)txsRecords),
                  txsMode[0], txsMode[1], txsMode[2], txsMode[4], txsMode[8], txsNss[0], txsNss[1],
                  txsMcs[0], txsMcs[1], txsMcs[2], txsMcs[3], txsMcs[4], txsMcs[5], txsMcs[6], txsMcs[7], txsMcs[8], txsMcs[9],
                  txsBw[0], txsBw[1], txsBw[2]);

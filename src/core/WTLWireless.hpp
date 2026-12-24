@@ -494,6 +494,7 @@ private:
 
     // 0.6.1 TX diagnostics: sampled TX status (rate, power, tries) and TX-free attempt counts
     uint32_t txsRecords = 0, txsAckErr = 0, txsCountSum = 0, txsSampleSeq = 0;
+    uint32_t txsCountRecords = 0, txsMpduSum = 0;   // format 0 records (tries in txsCountSum), MPDUs of the format 1 records
     uint32_t txsMode[16] = {}, txsMcs[16] = {}, txsNss[4] = {}, txsBw[4] = {};
     int32_t txsPwrSum = 0;
     uint32_t txsLast[8] = {};                  // the last record of any kind

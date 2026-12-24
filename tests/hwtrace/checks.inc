@@ -606,8 +606,10 @@ static void checksLinked(Core *d) {
     feedTxs(d, TxsPkt().add(f0));
     check(d->txsCountSum - c0 == 3, "txs: format 0 tx count from bits 29:25");
     c0 = d->txsCountSum;
+    uint32_t cr0 = d->txsCountRecords, m0 = d->txsMpduSum;
     feedTxs(d, TxsPkt().add(f1));
-    check(d->txsCountSum - c0 == 200, "txs: format 1 tx count from bits 31:24");
+    check(d->txsMpduSum - m0 == 200, "txs: format 1 MPDU count from bits 31:24");
+    check(d->txsCountSum == c0 && d->txsCountRecords == cr0, "txs: an MPDU count is not added to the tries");
 
     // STBC halves the space-time streams: nss field 1 (two streams) with STBC is one stream
     uint32_t n0 = d->txsNss[0];
