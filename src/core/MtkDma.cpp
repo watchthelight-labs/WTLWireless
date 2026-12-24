@@ -42,6 +42,7 @@ int MtkDmaMem::alloc(uint32_t size, IOMapper *mapper, uint32_t align) {
 }
 
 void MtkDmaMem::free() {
+    if (va) bzero(va, len);                      // command and receive buffers have held keys
     if (cmd) {
         cmd->clearMemoryDescriptor(true);
         OSSafeReleaseNULL(cmd);

@@ -107,6 +107,7 @@ int WTLWireless::uniCmd(uint8_t cid, const void *payload, uint32_t plen, bool qu
     msg[42] = 0;                                                      // s2d_index H2N
     msg[43] = opt;
     memcpy(msg + MCU_UNI_TXD_LEN, payload, plen);
+    uint16_t slot = txMcu.head;
     int sent = txSend(txMcu, msg, total);
     bzero(msg + MCU_UNI_TXD_LEN, plen);                               // key material does not stay in the static buffer
     if (sent < 0) { uniCmdFails++; return -11; }
@@ -138,7 +139,12 @@ int WTLWireless::uniCmd(uint8_t cid, const void *payload, uint32_t plen, bool qu
             }
         }
         rxRelease(rxMcu);
-        if (match) { uniCmdTimeouts = 0; return 0; }
+        if (match) {
+            // STA_REC carries the keys: the firmware has answered, so the copy in the ring slot is no longer needed
+            if (cid == 0x03) bzero(txMcu.bufs.va + (uint32_t)slot * txMcu.bufSize + MCU_UNI_TXD_LEN, plen);
+            uniCmdTimeouts = 0;
+            return 0;
+        }
         rxUnmatched++;
     }
     uniCmdFails++;

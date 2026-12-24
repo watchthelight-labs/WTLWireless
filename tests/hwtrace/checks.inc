@@ -477,8 +477,36 @@ static void checksAmpdu(Core *d) {
     d->staRec(2, false, d->aid);
 }
 
+// key material does not stay in the DMA memory: the slot of a station record is wiped once the firmware has answered,
+// and every block is wiped before it goes back to the system
+static void checksKeyWipe(Core *d) {
+    uint8_t pl[64];
+    memset(pl, 0xa7, sizeof(pl));
+    auto left = [&] {
+        uint32_t n = 0;
+        for (uint32_t i = 0; i < d->txMcu.n * d->txMcu.bufSize; i++) n += d->txMcu.bufs.va[i] == 0xa7;
+        return n;
+    };
+    uint32_t before = left();
+    check(d->uniCmd(0x03, pl, sizeof(pl), false, nullptr, 0, nullptr) == 0 && g_model->lastUni[0x03] == std::vector<uint8_t>(pl, pl + sizeof(pl)),
+          "keys: the station record reaches the firmware whole");                                  // quiet twin
+    check(left() < before + 32, "keys: a station record does not stay in the command ring");
+    MtkDmaMem m;
+    check(m.alloc(4096, nullptr) == 0, "keys: a DMA block for the test");
+    IOBufferMemoryDescriptor *keep = m.bmd;
+    keep->retain();                              // the memory outlives free(), so it can be looked at
+    memset(m.va, 0xa7, 4096);
+    const uint8_t *va = m.va;
+    m.free();
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < 4096; i++) n += va[i] != 0;
+    check(n == 0, "keys: a DMA block is wiped before it is given back");
+    keep->release();
+}
+
 static void checksLinked(Core *d) {
     checksAmpdu(d);
+    checksKeyWipe(d);
     checksQosCut(d);
     checksBar(d);
     checksOpsGate(d);
