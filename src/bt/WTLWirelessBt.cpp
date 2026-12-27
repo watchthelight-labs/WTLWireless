@@ -117,7 +117,7 @@ constexpr uint32_t kOpenTimeoutMs = 10000;
 constexpr uint32_t kOffOpenTimeoutMs = 1000;    // FUNC_CTRL 0: bluetoothd has let go by then, or it is skipped
 constexpr uint32_t kOffLockWaitMs = 5000;       // FUNC_CTRL 0: how long to wait for a worker that is still loading
 constexpr uint32_t kMaxResets = 2;              // subsystem resets (each followed by a full download) per start
-constexpr uint32_t kMaxResetsPerBoot = 2;       // the same, across every WTLWirelessBt instance since the kext loaded
+constexpr uint32_t kMaxResetsPerBoot = 2;       // strict per-boot safety cap (prevents XH00 USB reset loops)
 
 // Shared by all instances for the life of the kext (one boot). If a subsystem reset makes the chip drop off the
 // bus, it re-enumerates, a fresh WTLWirelessBt starts and would reset it again: a loop that kept the whole USB controller
@@ -677,15 +677,27 @@ bool WTLWirelessBt::setup() {
         setProperty("MtkBtSectionsSkipped", sectionsSkipped, 32);
         if (d == DL_OK) {
             int f = funcOn();
-            if (f >= 0)
-                return true;
-            // FUNC_CTRL got no event after a pass that reused sections left over from the previous boot: the
-            // chip holds a mix of old and new firmware and never starts it (issue #1, B850 desktop, 0.2.2).
-            // Treat it like a half-loaded chip: reset the subsystem and download everything again.
-            if (stopping || f != -2 || !sectionsSkipped)
-                return false;
-            say("func ctrl silent after reusing %u loaded sections", sectionsSkipped);
-            d = DL_HALF;
+            if (f >= 0) {
+                if (!sectionsSkipped)
+                    return true;
+                // Sections were reused from before sleep/reboot: wait 150 ms for activation settle,
+                // then verify the BT core actually responds to HCI (after S3 wake on X870E, MT7925
+                // can report sections 0/1 loaded and return FUNC_CTRL status ffff while stuck at v0 c0).
+                IOSleep(150);
+                step("hci verify");
+                if (hciAlive())
+                    return true;
+                say("hci silent after reusing %u loaded sections", sectionsSkipped);
+                d = DL_HALF;
+            } else {
+                // FUNC_CTRL got no event after a pass that reused sections left over from the previous boot: the
+                // chip holds a mix of old and new firmware and never starts it (issue #1, B850 desktop, 0.2.2).
+                // Treat it like a half-loaded chip: reset the subsystem and download everything again.
+                if (stopping || f != -2 || !sectionsSkipped)
+                    return false;
+                say("func ctrl silent after reusing %u loaded sections", sectionsSkipped);
+                d = DL_HALF;
+            }
         }
         if (stopping || (d != DL_NO_EVENT && d != DL_HALF))
             return false;
@@ -783,12 +795,30 @@ void WTLWirelessBt::funcOff(const char *why) {
 
 // IOPMrootDomain priority interest. For a halt or restart, handlePlatformHaltRestart delivers
 // kIOMessageSystemWillPowerOff / kIOMessageSystemWillRestart to these clients (platformHaltRestartApplier) before
-// the power-tree shutdown, so the USB stack still runs. Sleep messages are acknowledged at once (no sleep support).
+// the power-tree shutdown, so the USB stack still runs. On S3 sleep we also send FUNC_CTRL 0 so the chip enters
+// sleep cleanly; if the USB device stays attached across S3 (no re-enumeration), kIOMessageSystemHasPoweredOn
+// triggers a fresh worker reload.
 IOReturn WTLWirelessBt::pmHandler(void *target, void *, UInt32 type, IOService *, void *, vm_size_t) {
     WTLWirelessBt *me = static_cast<WTLWirelessBt *>(target);
-    if (me && (type == kIOMessageSystemWillPowerOff || type == kIOMessageSystemWillRestart)) {
+    if (!me)
+        return kIOReturnSuccess;
+    if (type == kIOMessageSystemWillPowerOff || type == kIOMessageSystemWillRestart) {
         me->stopping = true;
         me->funcOff(type == kIOMessageSystemWillRestart ? "restart" : "power off");
+    } else if (type == kIOMessageSystemWillSleep) {
+        me->funcOff("sleep");
+    } else if (type == kIOMessageSystemHasPoweredOn) {
+        if (!me->stopping && me->offDone && me->intf && !me->intf->isInactive()) {
+            me->offDone = false;
+            me->say("system wake without re-enumeration: scheduling firmware reload");
+            me->retain();
+            thread_t th = nullptr;
+            if (kernel_thread_start(&WTLWirelessBt::worker, me, &th) == KERN_SUCCESS) {
+                thread_deallocate(th);
+            } else {
+                me->release();
+            }
+        }
     }
     return kIOReturnSuccess;
 }
